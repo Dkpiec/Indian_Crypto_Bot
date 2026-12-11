@@ -1007,9 +1007,18 @@ class BotWorker:
                             # Record the closed-trade PnL for the circuit
                             # breaker — without this the consecutive-loss
                             # breaker never sees a result and stays dead.
-                            self.risk_manager.record_trade_result(
-                                pnl=0.0  # approximate; refine with fills later
-                            )
+                            # Use the live unrealized PnL at exit-signal time
+                            # (positionRisk field) as the realized-PnL proxy:
+                            # a real fill-based PnL needs trade-history
+                            # tracking, but 0.0 made the loss breaker inert.
+                            exit_pnl = 0.0
+                            try:
+                                for p in positions:
+                                    if float(p.get("positionAmt", 0)) > 0:
+                                        exit_pnl += float(p.get("unRealizedProfit", 0) or 0)
+                            except (TypeError, ValueError):
+                                pass
+                            self.risk_manager.record_trade_result(pnl=exit_pnl)
                             if self.rpc_manager:
                                 self.rpc_manager.send_message(
                                     f"\U0001f4c9 *EXIT EXECUTED* `{pair}`\n"
@@ -1020,7 +1029,11 @@ class BotWorker:
                                 )
                         else:
                             logger.info(f"No open position to exit on {pair}")
-                            self._last_exit_candle_ms.pop(pair, None)
+                            # Mark this candle acted-on so the exit-signal
+                            # branch stops re-evaluating every tick until the
+                            # next candle close (kills the per-tick "No open
+                            # position to exit" log spam).
+                            self._last_exit_candle_ms[pair] = candle_ms
                     except Exception as e:
                         # A resting LIMIT that failed to place is not yet on
                         # the book — clear both marks so the next tick can

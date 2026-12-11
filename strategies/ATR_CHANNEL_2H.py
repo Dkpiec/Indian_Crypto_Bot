@@ -108,19 +108,7 @@ class ATR_CHANNEL_2H(IStrategy):
 
         return dataframe
 
-    def custom_stoploss(
-        self,
-        pair: str,
-        trade: Any,
-        current_time: int,
-        current_rate: float,
-        **kwargs: Any,
-    ) -> float | None:
-        """ATR-based trailing stoploss."""
-        sl_mult = self.params.get("sl_atr_mult", 1.0)
-        atr = kwargs.get("atr")
-        if atr is not None and atr > 0:
-            # Stoploss as percentage below current rate
-            stop_pct = (atr * sl_mult) / current_rate
-            return -stop_pct
-        return None
+    # NOTE: custom_stoploss was removed. It was dead code — the worker never
+    # calls it (trailing stop is handled by the worker's STOP_LIMIT trailing
+    # logic), and it expected a kwargs["atr"] that no caller ever supplied.
+    # The ATR-based stop parameters remain in params for future use.
