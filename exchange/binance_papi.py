@@ -74,14 +74,19 @@ class BinancePapiExchange:
         ]
 
     def fetch_ticker(self, symbol: str) -> dict:
-        """Fetch latest ticker price."""
+        """Fetch latest ticker price.
+
+        Includes 24h changePercent when the exchange provides it (used by
+        RiskManager.check_regime_filter as a trend gate)."""
         if self._client is None:
-            return {"symbol": symbol, "last": 0.0}
+            return {"symbol": symbol, "last": 0.0, "changePercent": 0.0}
         papi_symbol = self._to_papi_symbol(symbol)
         data = self._client.get_ticker_price(papi_symbol)
         if isinstance(data, list):
             data = data[0] if data else {}
-        return {"symbol": symbol, "last": float(data.get("price", 0))}
+        last = float(data.get("price", 0))
+        change = float(data.get("priceChangePercent", 0) or data.get("changePercent", 0) or 0)
+        return {"symbol": symbol, "last": last, "changePercent": change}
 
     # ── Account & Balance ──
 
@@ -152,6 +157,40 @@ class BinancePapiExchange:
             stop_price=stop_price,
             reduce_only=reduce_only,
             new_client_order_id=client_order_id,
+        )
+
+    def create_conditional_stop_order(
+        self,
+        symbol: str,
+        side: str,
+        stop_price: float,
+        client_algo_id: Optional[str] = None,
+    ) -> dict:
+        """Place a conditional UM stop-market order through PAPI."""
+        if self.dry_run or self._client is None:
+            logger.info(f"[DRY RUN] {side} stop-market {quantity} {symbol} @ {stop_price}")
+            return {"algoId": "dry_run", "status": "simulated"}
+        papi_symbol = self._to_papi_symbol(symbol)
+        return self._client.create_um_algo_order(
+            symbol=papi_symbol,
+            side=side,
+            stop_price=stop_price,
+            client_algo_id=client_algo_id or "",
+        )
+
+    def cancel_conditional_stop_order(
+        self,
+        symbol: str,
+        algo_id: Optional[int] = None,
+        client_algo_id: Optional[str] = None,
+    ) -> dict:
+        """Cancel a conditional UM stop-market order through PAPI."""
+        if self.dry_run or self._client is None:
+            return {"algoId": algo_id or "dry_run", "status": "cancelled_simulated"}
+        return self._client.cancel_um_algo_order(
+            symbol=self._to_papi_symbol(symbol),
+            algo_id=algo_id,
+            client_algo_id=client_algo_id,
         )
 
     def cancel_order(self, order_id: int, symbol: str) -> dict:

@@ -77,6 +77,7 @@ class PapiClient:
         "/order",
         "/openOrders",
         "/positionRisk",
+        "/algo/order",
     }
 
     # Endpoints that exist ONLY on fapi (public market data)
@@ -417,22 +418,53 @@ class PapiClient:
         PRICE_TICK tickSize (fetched + cached from /exchangeInfo) so the
         order is not rejected with -1111 precision errors.
         """
-        # Round quantity/price to exchange filters before posting.
-        try:
-            filters = self.get_symbol_filters(symbol)
+        allowed_types = {"LIMIT", "MARKET", "STOP_MARKET"}
+        if order_type.upper() not in allowed_types:
+            raise ValueError(f"Unsupported order type {order_type!r}")
+        # Never submit raw values if symbol metadata is absent or invalid.
+        filters = self.get_symbol_filters(symbol)
+        if reduce_only and order_type.upper() in {"MARKET", "STOP_MARKET"}:
+            # Emergency closes must remain possible if metadata is missing.
             if filters.get("stepSize"):
                 quantity = self.round_step(quantity, filters["stepSize"])
-            if price is not None and filters.get("tickSize"):
+            if quantity <= 0:
+                raise ValueError(f"Invalid reduce-only close quantity for {symbol}")
+        else:
+            required = ("stepSize", "tickSize", "minQty")
+            if any(not filters.get(key) for key in required):
+                raise ValueError(f"Incomplete exchange filters for {symbol}; refusing live order")
+            quantity = self.round_step(quantity, filters["stepSize"])
+            if price is not None:
                 price = self.round_step(price, filters["tickSize"])
-            if filters.get("minQty"):
-                min_qty = float(filters["minQty"])
-                if quantity < min_qty:
-                    logger.warning(
-                        f"Rounded quantity {quantity} below minQty {min_qty} for {symbol}; "
-                        "order will be rejected by the exchange (skip: signal too small)."
-                    )
-        except Exception as e:
-            logger.warning(f"filter lookup failed for {symbol}, sending raw quantity: {e}")
+            if quantity <= 0 or quantity < float(filters["minQty"]):
+                raise ValueError(f"Order quantity {quantity} is below minQty for {symbol}")
+            if filters.get("maxQty") and quantity > float(filters["maxQty"]):
+                raise ValueError(f"Order quantity {quantity} exceeds maxQty for {symbol}")
+        allowed_types = {"LIMIT", "MARKET", "STOP_MARKET"}
+        if order_type.upper() not in allowed_types:
+            raise ValueError(f"Unsupported order type {order_type!r}")
+        if order_type.upper() == "LIMIT" and (price is None or not time_in_force):
+            raise ValueError("LIMIT order requires price and time_in_force")
+        if order_type.upper() == "STOP_MARKET" and stop_price is None:
+            raise ValueError("STOP_MARKET order requires stop_price")
+        if order_type.upper() != "LIMIT" and time_in_force:
+            raise ValueError(f"time_in_force is invalid for {order_type.upper()}")
+        if order_type.upper() == "STOP_MARKET" and not reduce_only:
+            raise ValueError("STOP_MARKET entries are disabled; protective stops must be reduce-only")
+        if order_type.upper() == "STOP_MARKET" and price is not None:
+            raise ValueError("STOP_MARKET order must not specify price")
+        if reduce_only and not new_client_order_id:
+            raise ValueError("reduce-only order requires a client order id")
+        if not reduce_only and not new_client_order_id:
+            raise ValueError("Order requires a client order id")
+        if order_type.upper() == "STOP_MARKET" and stop_price is not None:
+            if not filters.get("tickSize"):
+                raise ValueError(f"Missing tickSize for protective stop on {symbol}")
+            stop_price = self.round_step(stop_price, filters["tickSize"])
+            if side.upper() == "SELL" and stop_price >= float(filters.get("markPrice", float("inf"))):
+                logger.warning("Protective stop for %s is at/above mark; exchange may reject or trigger immediately", symbol)
+        if order_type.upper() == "MARKET" and price is not None:
+            raise ValueError("MARKET order must not specify price")
         params = {
             "symbol": symbol,
             "side": side.upper(),
@@ -451,6 +483,47 @@ class PapiClient:
         if new_client_order_id:
             params["newClientOrderId"] = new_client_order_id
         return self.signed_request("POST", "/order", params=params, signed=True)
+
+    def create_um_algo_order(
+        self,
+        symbol: str,
+        side: str,
+        stop_price: float,
+        client_algo_id: str,
+    ) -> dict:
+        """Place a close-all conditional UM stop-market algo order via PAPI."""
+        filters = self.get_symbol_filters(symbol)
+        if not filters.get("tickSize"):
+            raise ValueError(f"Missing tickSize for conditional order {symbol}")
+        stop_price = self.round_step(stop_price, filters["tickSize"])
+        if stop_price <= 0:
+            raise ValueError(f"Invalid trigger price for conditional order {symbol}")
+        params = {
+            "algoType": "CONDITIONAL",
+            "symbol": symbol,
+            "side": side.upper(),
+            "type": "STOP_MARKET",
+            "triggerPrice": stop_price,
+            "workingType": "MARK_PRICE",
+            "closePosition": "true",
+            "positionSide": "BOTH",
+            "clientAlgoId": client_algo_id,
+        }
+        return self.signed_request("POST", "/algo/order", params=params, signed=True)
+
+    def cancel_um_algo_order(
+        self, symbol: str, algo_id: Optional[int] = None,
+        client_algo_id: Optional[str] = None,
+    ) -> dict:
+        """Cancel a conditional UM algo order."""
+        if algo_id is None and not client_algo_id:
+            raise ValueError("algo_id or client_algo_id is required")
+        params: dict[str, Any] = {"symbol": symbol}
+        if algo_id is not None:
+            params["algoId"] = str(algo_id)
+        if client_algo_id:
+            params["clientAlgoId"] = client_algo_id
+        return self.signed_request("DELETE", "/algo/order", params=params, signed=True)
 
     def cancel_order(
         self,

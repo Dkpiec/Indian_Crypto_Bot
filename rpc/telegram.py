@@ -7,6 +7,7 @@ No hardcoded placeholders — every response reflects actual account state.
 import logging
 import os
 import threading
+import time
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,18 @@ class TelegramRPC:
         self.token = token
         self.chat_id = str(chat_id)
         self.bot_worker = bot_worker
+        self._authorized_user_ids = {
+            value.strip()
+            for value in os.environ.get("TELEGRAM_AUTHORIZED_USER_IDS", "").split(",")
+            if value.strip()
+        }
+        self._authorized_chat_ids = {
+            value.strip()
+            for value in os.environ.get("TELEGRAM_AUTHORIZED_CHAT_IDS", self.chat_id).split(",")
+            if value.strip()
+        }
+        if not self._authorized_chat_ids:
+            raise ValueError("Telegram RPC requires at least one authorized chat id")
         self._app = None
         # Set by the 409 conflict handler when THIS instance loses the token
         # race to a newer container. Created in start() (needs the running
@@ -35,6 +48,22 @@ class TelegramRPC:
         # This lock serializes state mutation against in-flight ticks so a
         # /reload_conf cannot race a tick reading the old strategy.
         self._state_lock = threading.RLock()
+
+    async def _authorized(self, update) -> bool:
+        """Require commands to originate in an allowed chat and, optionally, user."""
+        chat = getattr(update, "effective_chat", None)
+        user = getattr(update, "effective_user", None)
+        chat_id = str(getattr(chat, "id", ""))
+        user_id = str(getattr(user, "id", ""))
+        allowed = chat_id in self._authorized_chat_ids and (
+            not self._authorized_user_ids or user_id in self._authorized_user_ids
+        )
+        if not allowed:
+            logger.warning("Rejected unauthorized Telegram command: chat=%s user=%s", chat_id, user_id)
+            message = getattr(update, "effective_message", None)
+            if message is not None:
+                await message.reply_text("Unauthorized.")
+        return allowed
 
     @property
     def state_lock(self) -> threading.RLock:
@@ -99,7 +128,11 @@ class TelegramRPC:
             }
 
             for cmd_name, handler in commands.items():
-                self._app.add_handler(CommandHandler(cmd_name, handler))
+                async def authorized_handler(update, context, _handler=handler):
+                    if await self._authorized(update):
+                        return await _handler(update, context)
+                    return None
+                self._app.add_handler(CommandHandler(cmd_name, authorized_handler))
 
             await self._app.initialize()
             await self._app.start()
@@ -607,7 +640,7 @@ class TelegramRPC:
         await update.message.reply_text(text, parse_mode="Markdown")
 
     async def cmd_forceexit(self, update, context) -> None:
-        """Force-close all open positions or a specific pair."""
+        """Force-close all open positions or a specific pair using LIMIT (GTX) orders."""
         worker = self.bot_worker
         if not worker:
             await update.message.reply_text("❌ Bot not initialized", parse_mode="Markdown")
@@ -633,17 +666,29 @@ class TelegramRPC:
 
             side = "SELL" if amt > 0 else "BUY"
             qty = abs(amt)
+
             try:
+                # Emergency command explicitly requests immediate, reduce-only closure.
+                client_order_id = f"fx{symbol.replace('/', '').replace(':USDT', '')}{int(time.time() * 1000)}"
                 order = worker.exchange.create_order(
                     symbol=symbol,
                     order_type="MARKET",
                     side=side,
                     amount=qty,
                     reduce_only=True,
+                    client_order_id=client_order_id,
                 )
-                closed.append(f"✅ `{symbol}` {side} {qty:.4f}")
-                logger.info(f"Force exit: {symbol} {side} {qty:.4f}")
+                status = str(order.get("status", "submitted"))
+                closed.append(f"📨 `{symbol}` {side} {qty:.4f} market order submitted (status: {status}); verify fill")
+                logger.info("Force-exit market order submitted: %s %s %.8f status=%s", symbol, side, qty, status)
+                worker._open_exit_limit_ms.pop(symbol, None)
+                worker._open_exit_limit_client_id.pop(symbol, None)
+                worker._open_exit_limit_since.pop(symbol, None)
+                worker._last_exit_candle_ms.pop(symbol, None)
             except Exception as e:
+                # Clear tracking on failure so next attempt can retry
+                worker._open_exit_limit_ms.pop(symbol, None)
+                worker._open_exit_limit_client_id.pop(symbol, None)
                 errors.append(f"❌ `{symbol}`: {str(e)[:100]}")
                 logger.error(f"Force exit failed {symbol}: {e}")
 

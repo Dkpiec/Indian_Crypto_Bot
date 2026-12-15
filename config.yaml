@@ -18,7 +18,8 @@ strategy:
   timeframe: 2h
   max_open_trades: 4
   stake_currency: USDT
-  stoploss: -0.99
+  stoploss: -0.05
+  max_position_loss_pct: 5.0
 
 pairlists:
   - method: StaticPairList
@@ -33,7 +34,7 @@ pairlists:
       - AVAX/USDT:USDT
       - DOT/USDT:USDT
       - LINK/USDT:USDT
-      - MATIC/USDT:USDT
+      - POL/USDT:USDT
       - UNI/USDT:USDT
       - ATOM/USDT:USDT
       - LTC/USDT:USDT

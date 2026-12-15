@@ -31,6 +31,17 @@ def _client_order_id(prefix: str, symbol: str) -> str:
     return oid[:36]
 
 
+def _candle_ms(timeframe: str) -> int:
+    """Timeframe string → candle duration in milliseconds (for max_hold_bars)."""
+    import re
+    m = re.match(r"(\d+)([mhdw])", timeframe)
+    if not m:
+        return 2 * 3600 * 1000  # default 2h
+    n, unit = int(m.group(1)), m.group(2)
+    factor_ms = {"m": 60_000, "h": 3_600_000, "d": 86_400_000, "w": 604_800_000}[unit]
+    return n * factor_ms
+
+
 class BotWorker:
     """Core trading loop with state machine and heartbeat."""
 
@@ -69,6 +80,7 @@ class BotWorker:
         # duplicate attempts on UNI in 33 minutes).
         self._last_entry_candle_ms: dict[str, int] = {}
         self._last_exit_candle_ms: dict[str, int] = {}
+        self._last_processed_exit_ms: dict[str, int] = {}
         # Per-pair cooldowns after a failed order: a failing pair stops
         # alerting + re-ordering for this many seconds instead of hammering
         # the exchange and Telegram every throttle tick.
@@ -133,6 +145,23 @@ class BotWorker:
         self.trail_limit_expires_secs = int(
             trading_conf.get("trail_limit_expires_secs", 3600)
         )
+        self.exit_retry_secs = max(1, int(trading_conf.get("exit_retry_secs", 5)))
+        self.max_position_loss_pct = float(
+            config.get("strategy", {}).get("max_position_loss_pct", 5.0)
+        )
+        if not 0 < self.max_position_loss_pct < 100:
+            raise ValueError("strategy.max_position_loss_pct must be between 0 and 100")
+        self._exit_retry_after: dict[str, float] = {}
+        self._risk_exit_inflight_until: dict[str, float] = {}
+        self._protection_failures: set[str] = set()
+        self._position_entry_prices: dict[str, float] = {}
+        self._position_entry_ts: dict[str, int] = {}  # candle ms at entry, for max_hold_bars
+        # Strategy params: read from the active strategy so config overrides
+        # propagate. Used for the time-based exit and regime gating below.
+        self.tp_r = float(getattr(strategy, "params", {}).get("tp_r", 4.0))
+        self.max_hold_bars = int(getattr(strategy, "params", {}).get("max_hold_bars", 120))
+        self.sl_atr_mult = float(getattr(strategy, "params", {}).get("sl_atr_mult", 1.0))
+        self.atr_period = int(getattr(strategy, "params", {}).get("atr_period", 14))
         # Track signal limit orders so we can stop re-firing a still-resting
         # (unfilled) limit on the same candle — dedupe on the candle it was
         # placed for.
@@ -141,9 +170,11 @@ class BotWorker:
         # so a later tick can verify via fetch_open_orders whether it is
         # still on the book (resting) or has filled / been cancelled.
         self._open_signal_limit_client_id: dict[str, str] = {}
+        self._open_signal_limit_since: dict[str, float] = {}
         # Track resting exit limits for the same dedupe/verify logic.
         self._open_exit_limit_ms: dict[str, int] = {}
         self._open_exit_limit_client_id: dict[str, str] = {}
+        self._open_exit_limit_since: dict[str, float] = {}
         # Trailing stop state per pair:
         #   entry_price: price at which position was opened
         #   highest_price: highest price since entry (for trailing)
@@ -288,8 +319,20 @@ class BotWorker:
     # ------------------------------------------------------------------
     # Trailing Stop-Loss (STOP_LIMIT on Binance futures)
     # ------------------------------------------------------------------
-    def _init_trailing_stop(self, pair: str, entry_price: float) -> None:
-        """Initialize trailing stop state for a newly opened position."""
+    def _init_trailing_stop(
+        self,
+        pair: str,
+        entry_price: float,
+        entry_candle_ms: int | None = None,
+        initial_stop_pct: float | None = None,
+    ) -> None:
+        """Initialize trailing stop state for a newly opened position.
+
+        entry_candle_ms is the timestamp of the closed signal candle, used
+        later to enforce the strategy's max_hold_bars time-based exit.
+        initial_stop_pct is the ATR-derived stop distance (percent); when
+        omitted the config-level max_position_loss_pct applies.
+        """
         if self.trail_distance_pct <= 0:
             return
         self._trail_state[pair] = {
@@ -298,7 +341,11 @@ class BotWorker:
             "stop_order_id": None,
             "stop_client_id": None,
             "active": False,
+            "initial_stop_pct": initial_stop_pct,
         }
+        self._position_entry_prices[pair] = entry_price
+        if entry_candle_ms is not None:
+            self._position_entry_ts[pair] = entry_candle_ms
         logger.info(
             f"Trailing stop initialized for {pair} @ entry={entry_price:.6f}, "
             f"activation={self.trail_activation_pct}%, distance={self.trail_distance_pct}%"
@@ -326,43 +373,83 @@ class BotWorker:
         if current_price > state["highest_price"]:
             state["highest_price"] = current_price
 
-        # Check activation
-        if not state["active"]:
-            entry_price = state["entry_price"]
-            gain_pct = ((current_price - entry_price) / entry_price) * 100.0
-            if gain_pct >= self.trail_activation_pct:
-                # Activate: place initial STOP_LIMIT
-                self._place_trailing_stop_order(pair, state)
-                state["active"] = True
+        # 1) No stop yet: place the protective stop immediately so the
+        #    position is protected from its first tick. The stop distance
+        #    comes from the strategy's ATR when the signal bar has one
+        #    (sl_atr_mult), otherwise we fall back to the config-level
+        #    max_position_loss_pct.
+        if not state.get("stop_order_id"):
+            stop_pct = state.get("initial_stop_pct")
+            if stop_pct is None:
+                stop_pct = self.max_position_loss_pct
+            hard_stop = state["entry_price"] * (1.0 - stop_pct / 100.0)
+            self._place_trailing_stop_order(pair, state, hard_stop)
+            state["active"] = bool(state.get("stop_order_id"))
             return
 
-        # Already active: calculate desired stop price
-        desired_stop = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
-
-        # Only move stop UP (never down)
-        current_stop = state.get("stop_price", 0.0)
-        if desired_stop <= current_stop:
+        # 2) Trailing phase (enabled once trail_activation_pct profit is reached):
+        #    the stop trails trail_distance_pct below the highest price and
+        #    only ever moves UP — never down. The existing stop is kept until
+        #    a strictly higher trail stop is accepted (new order first, then
+        #    cancel of the old one inside _place_trailing_stop_order), so a
+        #    failed replacement never leaves the position unprotected.
+        gain_pct = (state["highest_price"] - state["entry_price"]) / state["entry_price"] * 100.0
+        if gain_pct < self.trail_activation_pct:
+            state["active"] = bool(state.get("stop_order_id"))
             return
 
-        # Update the STOP_LIMIT order
-        self._place_trailing_stop_order(pair, state, desired_stop)
+        trail_stop = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
+        current_stop = state.get("stop_price")
+
+        # 2b. Strategy custom_stoploss hook: give the active strategy a
+        # chance to tighten the stop on every tick. The hook returns a
+        # stoploss fraction relative to current_rate (negative, e.g. -0.02
+        # = stop 2% below current rate). Its candidate stop only applies
+        # when it is strictly HIGHER than both the trail stop and the
+        # current stop — the hook can raise the stop but never lower it.
+        hook_stop = None
+        try:
+            hook_pct = self.strategy.custom_stoploss(
+                pair,
+                state,
+                int(time.time() * 1000),
+                current_price,
+            )
+            if hook_pct is not None and current_price > 0:
+                candidate = current_price * (1.0 + float(hook_pct))
+                # A valid hook stop sits BELOW the current rate (hook_pct is
+                # negative); reject candidates at/above the rate or <= 0.
+                if 0 < candidate < current_price:
+                    hook_stop = candidate
+        except Exception as hook_exc:
+            logger.debug(f"custom_stoploss hook skipped for {pair}: {hook_exc}")
+
+        # Strictly higher only: a pullback that re-tests the same high must
+        # NOT replace the stop (trail_stop == current_stop). Without this,
+        # every tick at the prior high re-places an identical stop and the
+        # "never moves down" invariant breaks on floating-point equality.
+        target_stop = max(trail_stop, hook_stop) if hook_stop is not None else trail_stop
+        if current_stop is None or target_stop > float(current_stop) + 1e-9:
+            logger.info(
+                f"Trailing stop for {pair} moving UP: {trail_stop:.6f} "
+                f"(prev {current_stop}, high {state['highest_price']:.6f})"
+            )
+            self._place_trailing_stop_order(pair, state, target_stop)
+        state["active"] = bool(state.get("stop_order_id"))
 
     def _place_trailing_stop_order(
         self, pair: str, state: dict, stop_price: float | None = None
     ) -> None:
-        """Place or update a STOP_LIMIT order for trailing stop.
+        """Place or update the position's protective stop order.
 
-        On Binance futures:
-        - STOP_LIMIT: when stopPrice is hit, places a LIMIT at price (GTX).
-        - We use reduce_only=True to close the position.
-        - The 'price' field is the limit price; 'stopPrice' is the trigger.
+        On Binance Portfolio Margin the stop is a conditional (algo)
+        STOP_MARKET order with closePosition=true, placed via
+        create_conditional_stop_order. STOP_LIMIT is NOT usable here:
+        PAPI rejects it with -1116 "Invalid orderType", which is why the
+        previous implementation left every position unprotected.
         """
         if stop_price is None:
             stop_price = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
-
-        # Limit price slightly below stop for better fill probability
-        # (Binance requires limit price < stopPrice for sell STOP_LIMIT)
-        limit_price = stop_price * 0.999
 
         # Get position size
         try:
@@ -378,45 +465,80 @@ class BotWorker:
             logger.warning(f"Could not fetch position for trailing stop {pair}: {e}")
             return
 
-        # Cancel existing stop order if any
-        if state.get("stop_order_id"):
-            try:
-                self.exchange.cancel_order(state["stop_order_id"], pair)
-            except Exception:
-                pass  # Order may have already filled/cancelled
-
-        # Place new STOP_LIMIT
+        # Keep the existing protection until replacement is accepted.
+        previous_stop_id = state.get("stop_order_id")
         try:
             client_order_id = _client_order_id("ts", pair)
-            order = self.exchange.create_order(
+            order = self.exchange.create_conditional_stop_order(
                 symbol=pair,
-                order_type="STOP_LIMIT",
                 side="SELL",
-                amount=pos_qty,
-                price=limit_price,
                 stop_price=stop_price,
-                time_in_force="GTX",
-                reduce_only=True,
-                client_order_id=client_order_id,
+                client_algo_id=client_order_id,
             )
-            state["stop_order_id"] = order.get("id")
+            new_stop_id = order.get("algoId")
+            if new_stop_id is None:
+                raise RuntimeError("exchange accepted stop without returning algoId")
+            if previous_stop_id and previous_stop_id != new_stop_id:
+                try:
+                    self.exchange.cancel_conditional_stop_order(
+                        pair, algo_id=previous_stop_id
+                    )
+                except Exception as cancel_exc:
+                    logger.error("New stop is live but prior stop cancel failed for %s: %s", pair, cancel_exc)
+            state["stop_order_id"] = new_stop_id
             state["stop_client_id"] = client_order_id
             state["stop_price"] = stop_price
+            state["active"] = True
+            self._protection_failures.discard(pair)
             logger.info(
-                f"Trailing STOP_LIMIT placed for {pair}: "
-                f"stop={stop_price:.6f}, limit={limit_price:.6f}, qty={pos_qty:.4f}, "
-                f"GTX ttl={self.trail_limit_expires_secs}s"
+                f"Protective STOP_MARKET placed for {pair}: stop={stop_price:.6f}, qty={pos_qty:.4f}"
             )
             if self.rpc_manager:
                 self.rpc_manager.send_message(
                     f"📉 *Trailing SL Activated* `{pair}`\n"
                     f"Stop: `{stop_price:.6f}`\n"
-                    f"Limit: `{limit_price:.6f}`\n"
                     f"Qty: `{pos_qty:.4f}`\n"
                     f"High: `{state['highest_price']:.6f}`"
                 )
         except Exception as e:
-            logger.error(f"Failed to place trailing STOP_LIMIT for {pair}: {e}")
+            logger.critical("Failed to place protective STOP_MARKET for %s: %s", pair, e, exc_info=True)
+            state["stop_order_id"] = None
+            state["active"] = False
+            self._protection_failures.add(pair)
+            if self.rpc_manager:
+                self.rpc_manager.send_message(
+                    f"🚨 Protective stop placement failed for `{pair}`. No automatic close was submitted; verify the live position immediately."
+                )
+
+    def _entry_blocked_by_protection(self, pair: str) -> bool:
+        return pair in self._protection_failures
+
+    def _emergency_reduce_only_exit(self, pair: str, quantity: float, reason: str) -> bool:
+        """Close a long position immediately with reduce-only MARKET, failing closed."""
+        if time.time() < self._risk_exit_inflight_until.get(pair, 0.0):
+            return True
+        try:
+            order = self.exchange.create_order(
+                symbol=pair,
+                order_type="MARKET",
+                side="SELL",
+                amount=quantity,
+                reduce_only=True,
+                client_order_id=_client_order_id("risk", pair),
+            )
+            self._risk_exit_inflight_until[pair] = time.time() + 30.0
+            logger.critical("Emergency reduce-only exit submitted for %s (%s): %s", pair, reason, order)
+            if self.rpc_manager:
+                self.rpc_manager.send_message(
+                    f"🚨 *Risk exit submitted* `{pair}`\nReason: `{reason}`\n"
+                    "Reduce-only market order sent; verify fill in exchange positions."
+                )
+            return True
+        except Exception as exc:
+            logger.critical("Emergency exit FAILED for %s (%s): %s", pair, reason, exc, exc_info=True)
+            if self.rpc_manager:
+                self.rpc_manager.send_message(f"🚨 *RISK EXIT FAILED* `{pair}`: `{str(exc)[:200]}`")
+            return False
 
     def _clear_trailing_stop(self, pair: str) -> None:
         """Clear trailing stop state for a closed position."""
@@ -599,10 +721,46 @@ class BotWorker:
             with lock:
                 self._process_locked()
 
+    def _expire_signal_orders(self, pair: str) -> None:
+        """Cancel tracked GTX signal orders after their configured local TTL."""
+        now = time.time()
+        for kind, since_map, cid_map, ttl in (
+            ("entry", self._open_signal_limit_since, self._open_signal_limit_client_id, self.entry_limit_expires_secs),
+            ("exit", self._open_exit_limit_since, self._open_exit_limit_client_id, self.exit_limit_expires_secs),
+        ):
+            placed = since_map.get(pair)
+            if placed is None or now - placed < ttl:
+                continue
+            client_id = cid_map.get(pair)
+            if not client_id:
+                logger.error("Cannot expire %s order for %s: missing client id", kind, pair)
+                continue
+            try:
+                orders = self.exchange.fetch_open_orders(pair)
+                order = next((o for o in orders if str(o.get("clientOrderId", "")) == client_id), None)
+                if order:
+                    order_id = order.get("id")
+                    if order_id is None:
+                        logger.error("Cannot expire %s order for %s: missing exchange order id", kind, pair)
+                        continue
+                    self.exchange.cancel_order(order_id, pair)
+                    logger.warning("Expired %s limit order for %s after %ss", kind, pair, ttl)
+                since_map.pop(pair, None)
+                if kind == "entry":
+                    self._open_signal_limit_ms.pop(pair, None)
+                    self._last_entry_candle_ms.pop(pair, None)
+                else:
+                    self._open_exit_limit_ms.pop(pair, None)
+                cid_map.pop(pair, None)
+                since_map.pop(pair, None)
+            except Exception as exc:
+                logger.error("Failed to expire %s order for %s; retain tracking: %s", kind, pair, exc)
+
     def _process_locked(self) -> None:
         """Body of one loop iteration; must be called with the state lock held."""
         for pair in self.pairs:
             try:
+                self._expire_signal_orders(pair)
                 # 1. Fetch OHLCV candles
                 candles = self.exchange.fetch_ohlcv(
                     pair, self.strategy.timeframe, limit=200
@@ -637,10 +795,43 @@ class BotWorker:
                 entry_signal = int(last_closed.get("enter_long", 0)) == 1
                 exit_signal = int(last_closed.get("exit_long", 0)) == 1
 
+                # 5b. Optional exit on max_hold_bars (time-based exit from the
+                # strategy's params). If the position was opened self.max_hold_bars
+                # closed bars ago, force the exit signal so it is not left
+                # running indefinitely.
+                if not exit_signal and self.max_hold_bars > 0:
+                    entry_ts = self._position_entry_ts.get(pair)
+                    if entry_ts:
+                        bars_held = (candle_ms - entry_ts) // _candle_ms(self.strategy.timeframe)
+                        if bars_held >= self.max_hold_bars:
+                            exit_signal = True
+                            last_closed["exit_tag"] = f"max_hold_{self.max_hold_bars}bars"
+                            logger.info(
+                                f"TIME EXIT on {pair}: held {bars_held} bars >= {self.max_hold_bars}"
+                            )
+
+                # 6. Regime + liquidity gate before acting on signals.
+                # The regime filter uses the strategy's ADX (when computed);
+                # the liquidity filter uses 24h volume. Either can veto an
+                # entry.
+                adx_val = float(last_closed.get("adx", 0) or 0) if "adx" in last_closed else None
+                regime_ok, regime_reason = self.risk_manager.check_regime_filter(adx=adx_val)
+                ticker_for_liq = {}
+                try:
+                    ticker_for_liq = self.exchange.fetch_ticker(pair) or {}
+                except Exception:
+                    ticker_for_liq = {}
+                vol_usdt = float(ticker_for_liq.get("quoteVolume", 0) or 0)
+                spread_pct = None  # papi does not expose spread; skip that gate
+                liq_ok, liq_reason = self.risk_manager.check_liquidity(
+                    spread_pct=spread_pct, volume_usdt=vol_usdt
+                )
+
                 if entry_signal and self._last_entry_candle_ms.get(pair) == candle_ms:
                     logger.debug(f"ENTRY signal on {pair} already acted on candle {candle_ms}; skipping duplicate")
                 if exit_signal and self._last_exit_candle_ms.get(pair) == candle_ms:
                     logger.debug(f"EXIT signal on {pair} already acted on candle {candle_ms}; skipping duplicate")
+                    exit_signal = False
 
                 # Per-pair cooldown: a pair whose last order failed stays quiet
                 # for _order_cooldown_secs so it does not alert + re-order on
@@ -658,6 +849,18 @@ class BotWorker:
                         logger.warning(f"ENTRY blocked by risk manager on {pair}: {reason}")
                         if self.rpc_manager:
                             self.rpc_manager.send_message(f"⚠️ *Entry Blocked* `{pair}`\n{reason}")
+                        continue
+
+                    # Regime + liquidity gates (wired RiskManager checks).
+                    # A weak-trend or illiquid market vetoes the entry; the
+                    # signal re-fires naturally on a future candle.
+                    if not regime_ok:
+                        logger.info(f"ENTRY on {pair} vetoed by regime filter: {regime_reason}")
+                        self._last_entry_candle_ms[pair] = candle_ms
+                        continue
+                    if not liq_ok:
+                        logger.info(f"ENTRY on {pair} vetoed by liquidity filter: {liq_reason}")
+                        self._last_entry_candle_ms[pair] = candle_ms
                         continue
 
                     price = float(last_closed["close"])
@@ -719,6 +922,12 @@ class BotWorker:
                     # live last price has usually moved. We ALWAYS place a
                     # LIMIT at the signal price (GTX) when the live price is
                     # within entry_max_deviation_pct; otherwise we SKIP.
+                    if open_pos >= self.max_open_trades:
+                        logger.info("ENTRY on %s skipped: open-position cap reached", pair)
+                        continue
+                    if self._entry_blocked_by_protection(pair):
+                        logger.critical("ENTRY on %s blocked: protective stop previously failed", pair)
+                        continue
                     entry = self._resolve_entry_mode(pair, price)
                     entry_mode = entry["mode"]
                     dev_pct = entry["deviation"]
@@ -856,6 +1065,7 @@ class BotWorker:
                         # it, the live price is re-checked on the next tick.
                         self._open_signal_limit_ms[pair] = candle_ms
                         self._open_signal_limit_client_id[pair] = client_order_id
+                        self._open_signal_limit_since[pair] = time.time()
                         logger.info(
                             f"ENTRY (LIMIT) on {pair} @ {price:.6f} "
                             f"qty={quantity:.4f} dev={dev_pct:.3f}% "
@@ -864,13 +1074,14 @@ class BotWorker:
 
                         if self.rpc_manager:
                             self.rpc_manager.send_message(
-                                f"\U0001f4c8 *ENTRY EXECUTED* `{pair}`\n"
+                                f"📨 *ENTRY ORDER SUBMITTED* `{pair}`\n"
                                 f"Price: `{price:.6f}`\n"
                                 f"Qty: `{quantity:.4f}`\n"
                                 f"Type: `{entry_mode}` (dev {dev_pct:.3f}%)\n"
                                 f"Margin: `{margin_usdt} USDT`\n"
                                 f"Leverage: `{leverage}x`\n"
-                                f"Tag: `{last_closed.get('enter_tag', '')}`"
+                                f"Tag: `{last_closed.get('enter_tag', '')}`\n"
+                                "Fill is not confirmed; check `/trades`."
                             )
                     except Exception as e:
                         # A resting LIMIT that failed to place is not yet on
@@ -898,9 +1109,11 @@ class BotWorker:
                     price = float(last_closed["close"])
                     logger.info(f"EXIT signal on {pair}: {last_closed.get('exit_tag', 'unknown')} | candle={candle_ms}")
 
-                    # Price gate + limit-order selection for exit. We ALWAYS place
-                    # a LIMIT at the exit signal price (GTX, reduce_only) when the
-                    # live price is within exit_max_deviation_pct; otherwise we SKIP.
+                    # A closed-candle exit remains pending until it can be
+                    # placed. Never consume the signal merely because price has
+                    # moved; retry at a bounded interval and fail closed on no ticker.
+                    if time.time() < self._exit_retry_after.get(pair, 0.0):
+                        continue
                     exit = self._resolve_exit_mode(pair, price)
                     exit_mode = exit["mode"]
                     dev_pct = exit["deviation"]
@@ -924,12 +1137,11 @@ class BotWorker:
                                 f"(> {self.exit_max_deviation_pct}% max deviation, or "
                                 f"ticker unavailable); no fill."
                             )
-                        # Mark this candle acted-on so it is never re-tried on
-                        # the same candle.
-                        self._last_exit_candle_ms[pair] = candle_ms
-                        # Clear any resting exit limit marks for this pair.
-                        self._open_exit_limit_ms.pop(pair, None)
-                        self._open_exit_limit_client_id.pop(pair, None)
+                        self._exit_retry_after[pair] = time.time() + self.exit_retry_secs
+                        if self.rpc_manager:
+                            self.rpc_manager.send_message(
+                                f"⚠️ Exit `{pair}` still pending; will recheck in {self.exit_retry_secs}s."
+                            )
                         continue
 
                     # A still-resting, unfilled exit limit on this same
@@ -999,33 +1211,20 @@ class BotWorker:
                             # Track the candle this exit limit was placed for.
                             self._open_exit_limit_ms[pair] = candle_ms
                             self._open_exit_limit_client_id[pair] = client_order_id
+                            self._open_exit_limit_since[pair] = time.time()
                             logger.info(
                                 f"EXIT (LIMIT) on {pair} @ {price:.6f} "
                                 f"qty={pos_qty:.4f} dev={dev_pct:.3f}% "
                                 f"GTX ttl={self.exit_limit_expires_secs}s {order}"
                             )
-                            # Record the closed-trade PnL for the circuit
-                            # breaker — without this the consecutive-loss
-                            # breaker never sees a result and stays dead.
-                            # Use the live unrealized PnL at exit-signal time
-                            # (positionRisk field) as the realized-PnL proxy:
-                            # a real fill-based PnL needs trade-history
-                            # tracking, but 0.0 made the loss breaker inert.
-                            exit_pnl = 0.0
-                            try:
-                                for p in positions:
-                                    if float(p.get("positionAmt", 0)) > 0:
-                                        exit_pnl += float(p.get("unRealizedProfit", 0) or 0)
-                            except (TypeError, ValueError):
-                                pass
-                            self.risk_manager.record_trade_result(pnl=exit_pnl)
                             if self.rpc_manager:
                                 self.rpc_manager.send_message(
-                                    f"\U0001f4c9 *EXIT EXECUTED* `{pair}`\n"
+                                    f"📨 *EXIT ORDER SUBMITTED* `{pair}`\n"
                                     f"Price: `{price:.6f}`\n"
                                     f"Qty: `{pos_qty:.4f}`\n"
                                     f"Type: `{exit_mode}` (dev {dev_pct:.3f}%)\n"
-                                    f"Tag: `{last_closed.get('exit_tag', '')}`"
+                                    f"Tag: `{last_closed.get('exit_tag', '')}`\n"
+                                    "Fill is not confirmed; check `/trades`."
                                 )
                         else:
                             logger.info(f"No open position to exit on {pair}")
@@ -1060,23 +1259,113 @@ class BotWorker:
                     if amt > 0:
                         pos_qty += amt
                 if pos_qty > 0:
-                    # Position is open: initialize or update trailing stop
-                    if pair not in self._trail_state:
-                        # New position detected (limit fill or manual entry)
-                        # Use current live price as entry reference
-                        ticker = self.exchange.fetch_ticker(pair)
-                        entry_ref = float(ticker.get("last", 0.0))
-                        if entry_ref > 0:
-                            self._init_trailing_stop(pair, entry_ref)
-                    # Update trailing stop with current price
+                    # Use exchange-reported entryPrice; a ticker snapshot is not a valid
+                    # substitute and can miss an immediate adverse move after a fill.
+                    entry_ref = next(
+                        (float(p.get("entryPrice", 0) or 0) for p in positions
+                         if abs(float(p.get("positionAmt", 0) or 0)) > 0), 0.0
+                    )
                     ticker = self.exchange.fetch_ticker(pair)
-                    current_price = float(ticker.get("last", 0.0))
-                    if current_price > 0:
-                        self._update_trailing_stop(pair, current_price)
+                    current_price = float(ticker.get("last", 0.0) or 0.0)
+                    if entry_ref > 0 and current_price > 0:
+                        self._position_entry_prices[pair] = entry_ref
+                        if pair not in self._trail_state:
+                            # ATR-based initial stop when the strategy has a
+                            # usable ATR on the last signal bar; otherwise
+                            # the config-defined max_position_loss_pct.
+                            stop_pct = self.max_position_loss_pct
+                            atr = None
+                            try:
+                                candles = self.exchange.fetch_ohlcv(
+                                    pair, self.strategy.timeframe, limit=self.atr_period + 2
+                                )
+                                if candles and len(candles) >= self.atr_period + 1:
+                                    s_df = pd.DataFrame(
+                                        candles,
+                                        columns=["timestamp", "open", "high", "low", "close", "volume"],
+                                    )
+                                    s_df = self.strategy.populate_indicators(s_df, {"pair": pair})
+                                    atr = float(s_df["atr"].iloc[-1]) if "atr" in s_df.columns else None
+                            except Exception:
+                                atr = None
+                            if atr and atr > 0 and entry_ref > 0:
+                                stop_pct = min(
+                                    self.max_position_loss_pct,
+                                    (atr * self.sl_atr_mult) / entry_ref * 100.0,
+                                )
+                            self._init_trailing_stop(
+                                pair, entry_ref,
+                                entry_candle_ms=self._last_entry_candle_ms.get(pair),
+                                initial_stop_pct=stop_pct,
+                            )
+                        # Capture the position's live unrealized PnL in ABSOLUTE
+                        # USDT. The risk manager divides _daily_pnl by balance to
+                        # derive a percentage, so feeding it a percentage would
+                        # falsely trip the daily-loss breaker. This is the last
+                        # live value before the position closes; it is recorded
+                        # by the close branch below.
+                        try:
+                            state_ref = self._trail_state.get(pair)
+                            if state_ref is not None:
+                                state_ref["last_unrealized_usdt"] = sum(
+                                    float(p.get("unRealizedProfit", 0) or 0)
+                                    for p in positions
+                                )
+                        except (TypeError, ValueError):
+                            pass
+                        loss_pct = (entry_ref - current_price) / entry_ref * 100.0
+                        if loss_pct >= self.max_position_loss_pct:
+                            if not self._trail_state[pair].get("stop_order_id"):
+                                self._emergency_reduce_only_exit(pair, pos_qty, "5% position-loss stop without exchange stop")
+                        else:
+                            self._update_trailing_stop(pair, current_price)
                 else:
-                    # No position: clear any trailing stop state
+                    # Position just closed: feed the realized result into the
+                    # risk manager's circuit breaker. Without this the
+                    # consecutive-loss counter never increments and the
+                    # breaker can never trip on a losing streak.
+                    state = self._trail_state.get(pair)
+                    if state and state.get("entry_price"):
+                        try:
+                            ticker = self.exchange.fetch_ticker(pair)
+                            last_px = float(ticker.get("last", 0.0) or 0.0)
+                            entry_px = float(state["entry_price"])
+                            if last_px > 0 and entry_px > 0:
+                                pnl_usdt = state.get("last_unrealized_usdt")
+                                if pnl_usdt is None:
+                                    # Never record 0.0 blindly: a non-negative
+                                    # value would RESET the consecutive-loss
+                                    # counter, silently disarming the breaker.
+                                    logger.warning(
+                                        f"Closed trade on {pair}: no live unrealized "
+                                        f"PnL captured before the close; skipping "
+                                        f"risk-manager recording for this trade."
+                                    )
+                                else:
+                                    pnl_pct = (last_px - entry_px) / entry_px * 100.0
+                                    self.risk_manager.record_trade_result(
+                                        float(pnl_usdt)
+                                    )
+                                    logger.info(
+                                        f"Closed trade on {pair}: pnl≈{float(pnl_usdt):.4f} USDT "
+                                        f"({pnl_pct:.2f}%; entry={entry_px:.6f}, "
+                                        f"last={last_px:.6f}); risk status={self.risk_manager.status}"
+                                    )
+                        except Exception as pnl_exc:
+                            logger.warning(
+                                f"Could not record trade result for {pair}: {pnl_exc}"
+                            )
                     if pair in self._trail_state:
                         self._clear_trailing_stop(pair)
+                    self._position_entry_prices.pop(pair, None)
+                    self._exit_retry_after.pop(pair, None)
+                    self._open_signal_limit_ms.pop(pair, None)
+                    self._open_signal_limit_client_id.pop(pair, None)
+                    self._open_signal_limit_since.pop(pair, None)
+                    self._open_exit_limit_ms.pop(pair, None)
+                    self._open_exit_limit_client_id.pop(pair, None)
+                    self._open_exit_limit_since.pop(pair, None)
+                    self._risk_exit_inflight_until.pop(pair, None)
             except Exception as e:
                 logger.debug(f"Trailing stop update skipped for {pair}: {e}")
 
