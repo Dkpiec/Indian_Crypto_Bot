@@ -15,6 +15,29 @@ from rpc.telegram import TelegramRPC
 from bot.worker import BotWorker
 
 
+def apply_config_to_strategy(strategy, strategy_conf: dict) -> list:
+    """Apply `strategy:` config onto a strategy instance.
+
+    Copies the freqtrade-style scalar attributes and then merges the per-strategy
+    `params` mapping over the strategy's own defaults. Returns the list of param
+    keys that were overridden (empty when none), so the caller can log it.
+
+    Extracted from main() so it can be tested without booting the whole bot.
+    """
+    strategy_conf = strategy_conf or {}
+    for key in ("timeframe", "max_open_trades", "stake_currency", "stoploss"):
+        if key in strategy_conf:
+            setattr(strategy, key, strategy_conf[key])
+
+    overrides = strategy_conf.get("params") or {}
+    if not isinstance(overrides, dict) or not overrides:
+        return []
+    merged = dict(getattr(strategy, "params", {}) or {})
+    merged.update(overrides)
+    strategy.params = merged
+    return sorted(overrides)
+
+
 def setup_logging() -> None:
     """Configure structured logging with console output."""
     logging.basicConfig(
@@ -58,10 +81,10 @@ def main() -> None:
         strategy_cls = load_strategy(strategy_name)
         strategy = strategy_cls()
         # Override strategy params from config if provided
-        strategy_params = config.get("strategy", {})
-        for key in ("timeframe", "max_open_trades", "stake_currency", "stoploss"):
-            if key in strategy_params:
-                setattr(strategy, key, strategy_params[key])
+        strategy_params_config = config.get("strategy", {})
+        overridden = apply_config_to_strategy(strategy, strategy_params_config)
+        if overridden:
+            logger.info(f"Strategy params overridden from config: {', '.join(overridden)}")
         logger.info(f"Strategy loaded: {strategy.name} (timeframe={strategy.timeframe})")
     except Exception as e:
         logger.error(f"Failed to load strategy {strategy_name}: {e}")

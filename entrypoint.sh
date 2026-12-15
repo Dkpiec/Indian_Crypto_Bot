@@ -30,6 +30,26 @@ strategy:
   stake_currency: USDT
   stoploss: -0.05
   max_position_loss_pct: 5.0
+  # Per-strategy parameter overrides. Anything omitted keeps the
+  # strategy's own default. Wired in bot/main.py.
+  params:
+    atr_period: ${ATR_PERIOD:-14}
+    atr_mult: ${ATR_MULT:-1.5}
+    chan_lookback: ${CHAN_LOOKBACK:-40}
+    tp_r: ${TP_R:-4.0}
+    sl_atr_mult: ${SL_ATR_MULT:-1.0}
+    max_hold_bars: ${MAX_HOLD_BARS:-120}
+
+risk:
+  max_daily_loss_pct: ${MAX_DAILY_LOSS_PCT:-5.0}
+  max_consecutive_losses: ${MAX_CONSECUTIVE_LOSSES:-3}
+  # 0 disables the ADX regime gate. The strategy computes ADX, so a non-zero
+  # value here actually takes effect on entries.
+  min_adx_for_entry: ${MIN_ADX_FOR_ENTRY:-0}
+  min_volume_usdt: ${MIN_VOLUME_USDT:-100000}
+  # Where the daily-loss / consecutive-loss breaker state is kept, so a
+  # restart does not forget a losing streak. Blank disables persistence.
+  state_path: ${RISK_STATE_PATH:-/app/persistence/risk_state.json}
 
 pairlists:
   - method: StaticPairList
@@ -69,11 +89,17 @@ trading:
   leverage: 5
   use_full_balance: true
   entry_max_deviation_pct: ${ENTRY_MAX_DEVIATION_PCT:-1.0}
-  entry_min_deviation_pct: ${ENTRY_MIN_DEVIATION_PCT:-0.25}
   entry_limit_expires_secs: ${ENTRY_LIMIT_EXPIRES_SECS:-1800}
   exit_limit_expires_secs: ${EXIT_LIMIT_EXPIRES_SECS:-1800}
   exit_retry_secs: ${EXIT_RETRY_SECS:-5}
   force_exit_order_type: MARKET
+  trail_activation_pct: ${TRAIL_ACTIVATION_PCT:-1.0}
+  trail_distance_pct: ${TRAIL_DISTANCE_PCT:-1.5}
+  # Breakeven floor for the trailing stop, in percent above entry. Activation
+  # (1.0%) is smaller than the trail distance (1.5%), so without this floor the
+  # first trail stop sits BELOW entry and stops a healthy winner at a loss.
+  trail_breakeven_buffer_pct: ${TRAIL_BREAKEVEN_BUFFER_PCT:-0.1}
+  trail_limit_expires_secs: ${TRAIL_LIMIT_EXPIRES_SECS:-3600}
 
 internals:
   process_throttle_secs: 5

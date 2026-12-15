@@ -15,8 +15,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY . .
 
-# Create data directory for SQLite DB and logs
-RUN mkdir -p /app/data /app/logs && chown -R bot:bot /app
+# Create data directory for SQLite DB, logs, and persisted risk state
+RUN mkdir -p /app/data /app/logs /app/persistence && chown -R bot:bot /app
 
 USER bot
 

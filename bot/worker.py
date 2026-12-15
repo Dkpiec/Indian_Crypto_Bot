@@ -4,6 +4,7 @@ Runs the throttle cycle: fetch candles → run strategy → risk check → execu
 """
 
 import logging
+import os
 import signal
 import time
 import uuid
@@ -51,10 +52,28 @@ class BotWorker:
         self.strategy = strategy
         self.wallets = wallets
         self.rpc_manager = rpc_manager
+        risk_conf = config.get("risk", {}) or {}
+        # Breaker state is persisted only when a path is configured (risk.state_path
+        # or RISK_STATE_PATH). Explicit beats implicit: a hardcoded default would
+        # make every process — including test runs — share one file.
+        risk_state_path = risk_conf.get("state_path") or os.environ.get("RISK_STATE_PATH")
+        if risk_state_path:
+            logger.info(f"Risk state persistence: {risk_state_path}")
+        else:
+            logger.warning(
+                "No risk.state_path configured: daily-loss and consecutive-loss "
+                "breakers will reset on restart"
+            )
         self.risk_manager = RiskManager(
-            max_daily_loss_pct=config.get("risk", {}).get("max_daily_loss_pct", 5.0),
-            max_consecutive_losses=config.get("risk", {}).get("max_consecutive_losses", 3),
-            min_adx_for_entry=config.get("risk", {}).get("min_adx_for_entry", 25.0),
+            max_daily_loss_pct=risk_conf.get("max_daily_loss_pct", 5.0),
+            max_consecutive_losses=risk_conf.get("max_consecutive_losses", 3),
+            # 0 (default) disables the ADX gate. It is explicit rather than
+            # silently dead: the strategy now computes ADX, so a non-zero value
+            # actually takes effect.
+            min_adx_for_entry=risk_conf.get("min_adx_for_entry", 0.0),
+            min_volume_usdt=risk_conf.get("min_volume_usdt", 100000.0),
+            max_spread_pct=risk_conf.get("max_spread_pct", 0.5),
+            state_path=risk_state_path,
         )
 
         self.state = "STOPPED"  # STOPPED | RUNNING
@@ -146,14 +165,42 @@ class BotWorker:
             trading_conf.get("trail_limit_expires_secs", 3600)
         )
         self.exit_retry_secs = max(1, int(trading_conf.get("exit_retry_secs", 5)))
-        self.max_position_loss_pct = float(
-            config.get("strategy", {}).get("max_position_loss_pct", 5.0)
+        # Breakeven floor for the trailing stop. Activation (1%) is smaller than
+        # the trail distance (1.5%), so the first trail stop lands BELOW entry
+        # and would stop a healthy winner out at a loss. The floor pins the
+        # trail stop at (or above) entry plus this buffer, which also covers
+        # round-trip taker fees (~0.05% per side).
+        self.trail_breakeven_buffer_pct = float(
+            trading_conf.get("trail_breakeven_buffer_pct", 0.1)
         )
+        # Hard stop distance as a percentage below entry. This is the single
+        # source of truth for "how far may a position fall before we exit":
+        # strategy.max_position_loss_pct when set, otherwise derived from the
+        # strategy's own `stoploss`. A stoploss at/near -1.0 means "disabled"
+        # in freqtrade terms and must not silently become a 99% stop.
+        if strategy_conf.get("max_position_loss_pct") is not None:
+            self.max_position_loss_pct = float(strategy_conf["max_position_loss_pct"])
+        else:
+            sl = getattr(strategy, "stoploss", None)
+            sl_val = abs(float(sl)) * 100.0 if sl is not None else None
+            if sl_val is not None and 0.0 < sl_val < 50.0:
+                self.max_position_loss_pct = sl_val
+            else:
+                self.max_position_loss_pct = 5.0
+                logger.warning(
+                    "strategy.stoploss=%s is effectively disabled; using "
+                    "max_position_loss_pct=%.2f%%",
+                    sl,
+                    self.max_position_loss_pct,
+                )
         if not 0 < self.max_position_loss_pct < 100:
             raise ValueError("strategy.max_position_loss_pct must be between 0 and 100")
         self._exit_retry_after: dict[str, float] = {}
         self._risk_exit_inflight_until: dict[str, float] = {}
         self._protection_failures: set[str] = set()
+        # Pairs whose take-profit exit has already been submitted for the
+        # current position, so a slow fill is not submitted again every tick.
+        self._tp_exit_submitted: set[str] = set()
         self._position_entry_prices: dict[str, float] = {}
         self._position_entry_ts: dict[str, int] = {}  # candle ms at entry, for max_hold_bars
         # Strategy params: read from the active strategy so config overrides
@@ -352,6 +399,62 @@ class BotWorker:
             f"activation={self.trail_activation_pct}%, distance={self.trail_distance_pct}%"
         )
 
+    def _has_resting_entry_order(self, pair: str) -> bool:
+        """True when an entry limit for this pair is already resting.
+
+        Entry limits use the "l" client-order-id prefix. This check is what makes
+        duplicate-entry protection survive a restart: the in-memory dedupe maps
+        are empty in a fresh process, but the order is still on the book.
+
+        Fails CLOSED — an unverifiable book means "assume it is resting", since
+        placing a second limit would double the position.
+        """
+        try:
+            open_orders = self.exchange.fetch_open_orders(pair) or []
+        except Exception as exc:
+            logger.warning(
+                f"Could not verify resting entry orders for {pair} "
+                f"(assuming one is resting): {exc}"
+            )
+            return True
+        for order in open_orders:
+            cid = str(order.get("clientOrderId") or "")
+            if cid.startswith("l"):
+                return True
+        return False
+
+    def _atr_stop_pct(self, pair: str, entry_price: float) -> float:
+        """ATR-derived initial stop distance in percent, capped by the max stop.
+
+        Reads the last CLOSED bar (iloc[-2]). The final row returned by
+        fetch_ohlcv is the still-forming candle: its ATR is incomplete, so using
+        it made the protective stop's distance jump around and disagree with the
+        ATR the signal itself was computed from (also iloc[-2]).
+        """
+        if entry_price <= 0:
+            return self.max_position_loss_pct
+        atr = None
+        try:
+            candles = self.exchange.fetch_ohlcv(
+                pair, self.strategy.timeframe, limit=self.atr_period + 3
+            )
+            if candles and len(candles) >= self.atr_period + 2:
+                s_df = pd.DataFrame(
+                    candles,
+                    columns=["timestamp", "open", "high", "low", "close", "volume"],
+                )
+                s_df = self.strategy.populate_indicators(s_df, {"pair": pair})
+                if "atr" in s_df.columns:
+                    atr_val = s_df["atr"].iloc[-2]
+                    if pd.notna(atr_val) and float(atr_val) > 0:
+                        atr = float(atr_val)
+        except Exception as exc:
+            logger.debug(f"ATR stop unavailable for {pair}: {exc}")
+            atr = None
+        if not atr:
+            return self.max_position_loss_pct
+        return min(self.max_position_loss_pct, (atr * self.sl_atr_mult) / entry_price * 100.0)
+
     def _update_trailing_stop(self, pair: str, current_price: float) -> None:
         """Update trailing stop for an open position.
 
@@ -406,6 +509,16 @@ class BotWorker:
             return
 
         trail_stop = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
+        # Breakeven floor. With activation (1.0%) smaller than the trail
+        # distance (1.5%), `highest * 0.985` sits BELOW entry right after
+        # activation — the position would be stopped out at a loss the moment
+        # trailing engaged, however strong the trend. Pin the trail stop at
+        # entry plus a buffer that covers round-trip taker fees.
+        breakeven_stop = state["entry_price"] * (
+            1.0 + self.trail_breakeven_buffer_pct / 100.0
+        )
+        if trail_stop < breakeven_stop:
+            trail_stop = breakeven_stop
         current_stop = state.get("stop_price")
 
         # 2b. Strategy custom_stoploss hook: give the active strategy a
@@ -603,6 +716,59 @@ class BotWorker:
             logger.critical("Emergency exit FAILED for %s (%s): %s", pair, reason, exc, exc_info=True)
             if self.rpc_manager:
                 self.rpc_manager.send_message(f"🚨 *RISK EXIT FAILED* `{pair}`: `{str(exc)[:200]}`")
+            return False
+
+    def _tp_target_pct(self, pair: str) -> float:
+        """Take-profit distance in percent, or 0.0 when disabled.
+
+        Target = tp_r * R, where R is the position's initial stop distance in
+        percent, so the target scales with volatility instead of being a fixed
+        percentage that means different things on BTC and on a small-cap.
+        """
+        if not self.tp_r or self.tp_r <= 0:
+            return 0.0
+        state = self._trail_state.get(pair) or {}
+        r_pct = float(state.get("initial_stop_pct") or self.max_position_loss_pct)
+        if r_pct <= 0:
+            return 0.0
+        return self.tp_r * r_pct
+
+    def _take_profit_exit(self, pair: str, quantity: float, reason: str) -> bool:
+        """Close a long at the strategy's declared take-profit (reduce-only).
+
+        The take-profit is enforced here rather than as a resting exchange order
+        because Binance permits only ONE closePosition=true conditional order per
+        symbol+direction (-4130), and that slot is held by the protective stop.
+        The exchange stop still protects the position if this process dies.
+        """
+        if time.time() < self._risk_exit_inflight_until.get(pair, 0.0):
+            return True
+        try:
+            order = self.exchange.create_order(
+                symbol=pair,
+                order_type="MARKET",
+                side="SELL",
+                amount=quantity,
+                reduce_only=True,
+                client_order_id=_client_order_id("tp", pair),
+            )
+            self._risk_exit_inflight_until[pair] = time.time() + 30.0
+            self._tp_exit_submitted.add(pair)
+            logger.info("TAKE-PROFIT exit submitted for %s (%s): %s", pair, reason, order)
+            if self.rpc_manager:
+                self.rpc_manager.send_message(
+                    f"🎯 *Take-profit* `{pair}`\nReason: `{reason}`\n"
+                    "Reduce-only market order sent; verify the fill in exchange positions."
+                )
+            return True
+        except Exception as exc:
+            logger.error(
+                "Take-profit exit FAILED for %s (%s): %s", pair, reason, exc, exc_info=True
+            )
+            if self.rpc_manager:
+                self.rpc_manager.send_message(
+                    f"⚠️ *Take-profit exit failed* `{pair}`: `{str(exc)[:200]}`"
+                )
             return False
 
     def _clear_trailing_stop(self, pair: str) -> None:
@@ -1123,6 +1289,18 @@ class BotWorker:
                             )
                             self._last_entry_candle_ms.pop(pair, None)
                             continue
+                        # Restart-safe duplicate guard: the in-memory dedupe marks
+                        # die with the process, so after a restart the same closed
+                        # candle could be re-entered while its original limit is
+                        # still resting on the book. The exchange is the source of
+                        # truth. Fails CLOSED (skip) if it cannot be verified.
+                        if self._has_resting_entry_order(pair):
+                            logger.info(
+                                f"ENTRY on {pair} skipped: an entry limit is already "
+                                f"resting on the book (duplicate guard)."
+                            )
+                            self._last_entry_candle_ms[pair] = candle_ms
+                            continue
                         client_order_id = _client_order_id("l", pair)
                         order = self.exchange.create_order(
                             symbol=pair,
@@ -1345,29 +1523,7 @@ class BotWorker:
                     if entry_ref > 0 and current_price > 0:
                         self._position_entry_prices[pair] = entry_ref
                         if pair not in self._trail_state:
-                            # ATR-based initial stop when the strategy has a
-                            # usable ATR on the last signal bar; otherwise
-                            # the config-defined max_position_loss_pct.
-                            stop_pct = self.max_position_loss_pct
-                            atr = None
-                            try:
-                                candles = self.exchange.fetch_ohlcv(
-                                    pair, self.strategy.timeframe, limit=self.atr_period + 2
-                                )
-                                if candles and len(candles) >= self.atr_period + 1:
-                                    s_df = pd.DataFrame(
-                                        candles,
-                                        columns=["timestamp", "open", "high", "low", "close", "volume"],
-                                    )
-                                    s_df = self.strategy.populate_indicators(s_df, {"pair": pair})
-                                    atr = float(s_df["atr"].iloc[-1]) if "atr" in s_df.columns else None
-                            except Exception:
-                                atr = None
-                            if atr and atr > 0 and entry_ref > 0:
-                                stop_pct = min(
-                                    self.max_position_loss_pct,
-                                    (atr * self.sl_atr_mult) / entry_ref * 100.0,
-                                )
+                            stop_pct = self._atr_stop_pct(pair, entry_ref)
                             self._init_trailing_stop(
                                 pair, entry_ref,
                                 entry_candle_ms=self._last_entry_candle_ms.get(pair),
@@ -1388,13 +1544,48 @@ class BotWorker:
                                 )
                         except (TypeError, ValueError):
                             pass
-                        loss_pct = (entry_ref - current_price) / entry_ref * 100.0
-                        if loss_pct >= self.max_position_loss_pct:
-                            _st = self._trail_state[pair]
-                            if not _st.get("stop_order_id") and not _st.get("exchange_stop_assumed"):
-                                self._emergency_reduce_only_exit(pair, pos_qty, "5% position-loss stop without exchange stop")
+
+                        # ── Declared take-profit (params.tp_r), measured in R ──
+                        # R is the same ATR-based stop distance that protects the
+                        # position, so the target scales with volatility. This is
+                        # the exit the strategy always declared; without it every
+                        # winner round-tripped back through the channel midline
+                        # before it could be booked, which is why the account
+                        # only ever realised losses.
+                        tp_triggered = False
+                        tp_pct = self._tp_target_pct(pair)
+                        if tp_pct > 0 and pair not in self._tp_exit_submitted:
+                            gain_pct = (current_price - entry_ref) / entry_ref * 100.0
+                            if gain_pct >= tp_pct:
+                                logger.info(
+                                    f"TAKE-PROFIT hit on {pair}: +{gain_pct:.2f}% >= "
+                                    f"{tp_pct:.2f}% ({self.tp_r:g}R)"
+                                )
+                                self._take_profit_exit(
+                                    pair,
+                                    pos_qty,
+                                    f"{self.tp_r:g}R target (+{gain_pct:.2f}%)",
+                                )
+                                tp_triggered = True
+
+                        if tp_triggered:
+                            # Already closing at target: skip stop/trail handling
+                            # for this pair on this tick. Do NOT `continue` — that
+                            # would skip the remaining pairs in this pass.
+                            pass
                         else:
-                            self._update_trailing_stop(pair, current_price)
+                            loss_pct = (entry_ref - current_price) / entry_ref * 100.0
+                            if loss_pct >= self.max_position_loss_pct:
+                                _st = self._trail_state[pair]
+                                if not _st.get("stop_order_id") and not _st.get("exchange_stop_assumed"):
+                                    self._emergency_reduce_only_exit(
+                                        pair,
+                                        pos_qty,
+                                        f"{self.max_position_loss_pct:g}% position-loss stop "
+                                        f"without exchange stop",
+                                    )
+                            else:
+                                self._update_trailing_stop(pair, current_price)
                 else:
                     # Position just closed: feed the realized result into the
                     # risk manager's circuit breaker. Without this the
@@ -1433,6 +1624,7 @@ class BotWorker:
                             )
                     if pair in self._trail_state:
                         self._clear_trailing_stop(pair)
+                    self._tp_exit_submitted.discard(pair)
                     self._position_entry_prices.pop(pair, None)
                     self._exit_retry_after.pop(pair, None)
                     self._open_signal_limit_ms.pop(pair, None)
