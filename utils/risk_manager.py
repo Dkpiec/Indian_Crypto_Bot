@@ -42,6 +42,9 @@ class RiskManager:
         # breakers, so a losing streak is forgotten exactly when it matters.
         self.state_path = state_path
         self._load_state()
+        # Materialise the file on boot: it makes persistence observable, and a
+        # redeploy then restores state instead of silently starting blank.
+        self._save_state()
 
     # ── Persistence ──
 
