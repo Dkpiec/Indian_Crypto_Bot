@@ -173,6 +173,10 @@ class BotWorker:
         self.trail_breakeven_buffer_pct = float(
             trading_conf.get("trail_breakeven_buffer_pct", 0.1)
         )
+        # Floor for the ATR-derived stop distance (R). A 1xATR stop on a 2h chart
+        # can be a fraction of a percent — noise-level, and the take-profit is
+        # sized from R, so a tiny R produces a target one wiggle reaches.
+        self.min_stop_pct = float(trading_conf.get("min_stop_pct", 2.0))
         # Hard stop distance as a percentage below entry. This is the single
         # source of truth for "how far may a position fall before we exit":
         # strategy.max_position_loss_pct when set, otherwise derived from the
@@ -390,6 +394,11 @@ class BotWorker:
             "active": False,
             "initial_stop_pct": initial_stop_pct,
             "exchange_stop_assumed": False,
+            # True only when we know the entry candle, i.e. this process opened
+            # the position. Inherited positions (seen for the first time after a
+            # restart) have no recorded R, and a R invented from today's ATR
+            # would fabricate a take-profit target for an old trade.
+            "entered_here": entry_candle_ms is not None,
         }
         self._position_entry_prices[pair] = entry_price
         if entry_candle_ms is not None:
@@ -424,12 +433,17 @@ class BotWorker:
         return False
 
     def _atr_stop_pct(self, pair: str, entry_price: float) -> float:
-        """ATR-derived initial stop distance in percent, capped by the max stop.
+        """ATR-derived initial stop distance in percent, clamped to sane bounds.
 
         Reads the last CLOSED bar (iloc[-2]). The final row returned by
         fetch_ohlcv is the still-forming candle: its ATR is incomplete, so using
         it made the protective stop's distance jump around and disagree with the
         ATR the signal itself was computed from (also iloc[-2]).
+
+        The result is floored at `min_stop_pct` because a 1xATR stop on a 2h
+        chart of a low-priced coin is a fraction of a percent — inside ordinary
+        bar noise and round-trip fees. That R is what the take-profit is sized
+        from, so a noise-level R produces a "target" a single wiggle reaches.
         """
         if entry_price <= 0:
             return self.max_position_loss_pct
@@ -453,7 +467,8 @@ class BotWorker:
             atr = None
         if not atr:
             return self.max_position_loss_pct
-        return min(self.max_position_loss_pct, (atr * self.sl_atr_mult) / entry_price * 100.0)
+        raw_pct = (atr * self.sl_atr_mult) / entry_price * 100.0
+        return min(self.max_position_loss_pct, max(self.min_stop_pct, raw_pct))
 
     def _update_trailing_stop(self, pair: str, current_price: float) -> None:
         """Update trailing stop for an open position.
@@ -728,6 +743,10 @@ class BotWorker:
         if not self.tp_r or self.tp_r <= 0:
             return 0.0
         state = self._trail_state.get(pair) or {}
+        # No take-profit for a position we did not open: its R was never recorded
+        # at entry, so any target would be invented from current volatility.
+        if not state.get("entered_here"):
+            return 0.0
         r_pct = float(state.get("initial_stop_pct") or self.max_position_loss_pct)
         if r_pct <= 0:
             return 0.0
@@ -1545,14 +1564,29 @@ class BotWorker:
                         except (TypeError, ValueError):
                             pass
 
-                        # ── Declared take-profit (params.tp_r), measured in R ──
-                        # R is the same ATR-based stop distance that protects the
-                        # position, so the target scales with volatility. This is
-                        # the exit the strategy always declared; without it every
-                        # winner round-tripped back through the channel midline
-                        # before it could be booked, which is why the account
-                        # only ever realised losses.
-                        tp_triggered = False
+                        # ── 1) Protect first ──
+                        # Place/refresh the protective stop (and trail it) BEFORE
+                        # any exit decision, so a position is never left
+                        # unprotected while the take-profit is being evaluated.
+                        loss_pct = (entry_ref - current_price) / entry_ref * 100.0
+                        if loss_pct >= self.max_position_loss_pct:
+                            _st = self._trail_state[pair]
+                            if not _st.get("stop_order_id") and not _st.get("exchange_stop_assumed"):
+                                self._emergency_reduce_only_exit(
+                                    pair,
+                                    pos_qty,
+                                    f"{self.max_position_loss_pct:g}% position-loss stop "
+                                    f"without exchange stop",
+                                )
+                        else:
+                            self._update_trailing_stop(pair, current_price)
+
+                        # ── 2) Declared take-profit (params.tp_r), measured in R ──
+                        # R is the position's stop distance recorded at entry, so
+                        # the target scales with the volatility the entry was sized
+                        # for. `_tp_target_pct` returns 0 for a position this process
+                        # did not open: inventing an R from today's ATR once closed a
+                        # live position against a fabricated 0.48% R.
                         tp_pct = self._tp_target_pct(pair)
                         if tp_pct > 0 and pair not in self._tp_exit_submitted:
                             gain_pct = (current_price - entry_ref) / entry_ref * 100.0
@@ -1566,26 +1600,6 @@ class BotWorker:
                                     pos_qty,
                                     f"{self.tp_r:g}R target (+{gain_pct:.2f}%)",
                                 )
-                                tp_triggered = True
-
-                        if tp_triggered:
-                            # Already closing at target: skip stop/trail handling
-                            # for this pair on this tick. Do NOT `continue` — that
-                            # would skip the remaining pairs in this pass.
-                            pass
-                        else:
-                            loss_pct = (entry_ref - current_price) / entry_ref * 100.0
-                            if loss_pct >= self.max_position_loss_pct:
-                                _st = self._trail_state[pair]
-                                if not _st.get("stop_order_id") and not _st.get("exchange_stop_assumed"):
-                                    self._emergency_reduce_only_exit(
-                                        pair,
-                                        pos_qty,
-                                        f"{self.max_position_loss_pct:g}% position-loss stop "
-                                        f"without exchange stop",
-                                    )
-                            else:
-                                self._update_trailing_stop(pair, current_price)
                 else:
                     # Position just closed: feed the realized result into the
                     # risk manager's circuit breaker. Without this the

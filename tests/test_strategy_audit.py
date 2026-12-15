@@ -198,19 +198,34 @@ class TestConfigParamWiring(unittest.TestCase):
 class TestTakeProfit(unittest.TestCase):
     def test_target_scales_with_position_risk(self):
         w = _worker(_Recorder())
-        w._trail_state[PAIR] = {"initial_stop_pct": 2.0}
+        w._trail_state[PAIR] = {"initial_stop_pct": 2.0, "entered_here": True}
         # tp_r 4.0 x R 2.0% = 8%
         self.assertAlmostEqual(w._tp_target_pct(PAIR), 8.0, places=6)
 
     def test_target_disabled_when_tp_r_zero(self):
         w = _worker(_Recorder())
         w.tp_r = 0.0
-        w._trail_state[PAIR] = {"initial_stop_pct": 2.0}
+        w._trail_state[PAIR] = {"initial_stop_pct": 2.0, "entered_here": True}
         self.assertEqual(w._tp_target_pct(PAIR), 0.0)
 
     def test_target_falls_back_to_max_position_loss(self):
-        w = _worker(_Recorder())  # max_position_loss_pct 5.0, no trail state
+        w = _worker(_Recorder())  # max_position_loss_pct 5.0
+        w._trail_state[PAIR] = {"entered_here": True}
         self.assertAlmostEqual(w._tp_target_pct(PAIR), w.tp_r * 5.0, places=6)
+
+    def test_no_target_for_an_inherited_position(self):
+        """A position this process did not open has no recorded R.
+
+        Inventing one from today's ATR is what closed the live TRX position
+        against a fabricated 0.48% R.
+        """
+        w = _worker(_Recorder())
+        w._trail_state[PAIR] = {"initial_stop_pct": 0.48, "entered_here": False}
+        self.assertEqual(w._tp_target_pct(PAIR), 0.0)
+
+    def test_no_target_without_any_state(self):
+        w = _worker(_Recorder())
+        self.assertEqual(w._tp_target_pct(PAIR), 0.0)
 
     def test_exit_is_reduce_only_market_sell(self):
         ex = _Recorder()
@@ -356,6 +371,14 @@ class TestAtrStopUsesClosedBar(unittest.TestCase):
         ex = _Recorder(ohlcv=[])
         w = _worker(ex)
         self.assertEqual(w._atr_stop_pct(PAIR, 100.0), w.max_position_loss_pct)
+
+    def test_noise_level_atr_is_floored(self):
+        """A 0.2%-wide ATR must not become the stop distance (and hence R)."""
+        ex = _Recorder(ohlcv=_ohlcv(closed_atr_range=0.2, forming_atr_range=0.2))
+        w = _worker(ex)
+        pct = w._atr_stop_pct(PAIR, 100.0)
+        self.assertAlmostEqual(pct, w.min_stop_pct, places=6)
+        self.assertGreaterEqual(pct, 2.0)
 
     def test_stop_is_capped_by_max_loss(self):
         ex = _Recorder(ohlcv=_ohlcv(closed_atr_range=40.0, forming_atr_range=40.0))

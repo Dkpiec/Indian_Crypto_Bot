@@ -93,6 +93,10 @@ trading:
   exit_limit_expires_secs: ${EXIT_LIMIT_EXPIRES_SECS:-1800}
   exit_retry_secs: ${EXIT_RETRY_SECS:-5}
   force_exit_order_type: MARKET
+  # Floor for the ATR-derived stop distance (R). A 1xATR stop on a 2h chart can
+  # be a fraction of a percent — inside noise and fees — and the take-profit is
+  # sized from R, so a tiny R yields a target one wiggle reaches.
+  min_stop_pct: ${MIN_STOP_PCT:-2.0}
   trail_activation_pct: ${TRAIL_ACTIVATION_PCT:-1.0}
   trail_distance_pct: ${TRAIL_DISTANCE_PCT:-1.5}
   # Breakeven floor for the trailing stop, in percent above entry. Activation
