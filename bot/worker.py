@@ -43,6 +43,34 @@ def _candle_ms(timeframe: str) -> int:
     return n * factor_ms
 
 
+LONG = "long"
+SHORT = "short"
+
+
+def _entry_side(direction: str) -> str:
+    """Order side that OPENS a position in `direction`."""
+    return "SELL" if direction == SHORT else "BUY"
+
+
+def _close_side(direction: str) -> str:
+    """Order side that CLOSES a position in `direction`.
+
+    A protective stop, a take-profit and an emergency exit are all "close"
+    orders, so they must be BUY for a short — a SELL against a short increases
+    it instead of protecting it.
+    """
+    return "BUY" if direction == SHORT else "SELL"
+
+
+def _direction_from_position_amt(position_amt: float) -> Optional[str]:
+    """Map a signed position size to a direction (None when flat)."""
+    if position_amt > 0:
+        return LONG
+    if position_amt < 0:
+        return SHORT
+    return None
+
+
 class BotWorker:
     """Core trading loop with state machine and heartbeat."""
 
@@ -177,6 +205,10 @@ class BotWorker:
         # can be a fraction of a percent — noise-level, and the take-profit is
         # sized from R, so a tiny R produces a target one wiggle reaches.
         self.min_stop_pct = float(trading_conf.get("min_stop_pct", 2.0))
+        # Short side. Enabled by default because the strategy now emits
+        # enter_short: an unhedged long-only book in a downtrend is just a slow
+        # bleed. Set trading.allow_shorts: false to keep the book long-only.
+        self.allow_shorts = bool(trading_conf.get("allow_shorts", True))
         # Hard stop distance as a percentage below entry. This is the single
         # source of truth for "how far may a position fall before we exit":
         # strategy.max_position_loss_pct when set, otherwise derived from the
@@ -376,6 +408,7 @@ class BotWorker:
         entry_price: float,
         entry_candle_ms: int | None = None,
         initial_stop_pct: float | None = None,
+        direction: str = LONG,
     ) -> None:
         """Initialize trailing stop state for a newly opened position.
 
@@ -383,12 +416,17 @@ class BotWorker:
         later to enforce the strategy's max_hold_bars time-based exit.
         initial_stop_pct is the ATR-derived stop distance (percent); when
         omitted the config-level max_position_loss_pct applies.
+        direction is LONG or SHORT; it decides the side of every closing order
+        and which way the trailing stop ratchets.
         """
         if self.trail_distance_pct <= 0:
             return
         self._trail_state[pair] = {
             "entry_price": entry_price,
+            # The most FAVOURABLE price seen: the high for a long, the low for a
+            # short. (Name kept for compatibility; `direction` disambiguates.)
             "highest_price": entry_price,
+            "direction": direction,
             "stop_order_id": None,
             "stop_client_id": None,
             "active": False,
@@ -404,16 +442,17 @@ class BotWorker:
         if entry_candle_ms is not None:
             self._position_entry_ts[pair] = entry_candle_ms
         logger.info(
-            f"Trailing stop initialized for {pair} @ entry={entry_price:.6f}, "
+            f"Trailing stop initialized for {pair} ({direction}) @ entry={entry_price:.6f}, "
             f"activation={self.trail_activation_pct}%, distance={self.trail_distance_pct}%"
         )
 
     def _has_resting_entry_order(self, pair: str) -> bool:
         """True when an entry limit for this pair is already resting.
 
-        Entry limits use the "l" client-order-id prefix. This check is what makes
-        duplicate-entry protection survive a restart: the in-memory dedupe maps
-        are empty in a fresh process, but the order is still on the book.
+        Entry limits use the "l" (long) or "s" (short) client-order-id prefix.
+        This check is what makes duplicate-entry protection survive a restart:
+        the in-memory dedupe maps are empty in a fresh process, but the order is
+        still on the book.
 
         Fails CLOSED — an unverifiable book means "assume it is resting", since
         placing a second limit would double the position.
@@ -428,9 +467,27 @@ class BotWorker:
             return True
         for order in open_orders:
             cid = str(order.get("clientOrderId") or "")
-            if cid.startswith("l"):
+            if cid.startswith(("l", "s")):
                 return True
         return False
+
+    def _pair_has_open_position(self, pair: str) -> bool:
+        """True when this pair already holds a non-zero net position.
+
+        Positions on PAPI are net, so an opposite-side entry would silently flip
+        the trade rather than open a second one. Fails CLOSED: an unreadable
+        book is treated as "already open" rather than risking a flip.
+        """
+        try:
+            positions = self.exchange.fetch_positions(pair) or []
+        except Exception as exc:
+            logger.warning(
+                f"Could not read the position for {pair} (assuming open): {exc}"
+            )
+            return True
+        return any(
+            abs(float(p.get("positionAmt", 0) or 0)) > 0 for p in positions
+        )
 
     def _atr_stop_pct(self, pair: str, entry_price: float) -> float:
         """ATR-derived initial stop distance in percent, clamped to sane bounds.
@@ -488,8 +545,16 @@ class BotWorker:
         if not state:
             return
 
-        # Update highest price
-        if current_price > state["highest_price"]:
+        direction = state.get("direction", LONG)
+        is_short = direction == SHORT
+
+        # Update the most favourable price: the high for a long, the low for a
+        # short. Everything downstream (trail distance, breakeven floor, "only
+        # moves in the favourable direction") follows from this one value.
+        if is_short:
+            if current_price < state["highest_price"]:
+                state["highest_price"] = current_price
+        elif current_price > state["highest_price"]:
             state["highest_price"] = current_price
 
         # 1) No stop yet: place the protective stop immediately so the
@@ -501,7 +566,10 @@ class BotWorker:
             stop_pct = state.get("initial_stop_pct")
             if stop_pct is None:
                 stop_pct = self.max_position_loss_pct
-            hard_stop = state["entry_price"] * (1.0 - stop_pct / 100.0)
+            if is_short:
+                hard_stop = state["entry_price"] * (1.0 + stop_pct / 100.0)
+            else:
+                hard_stop = state["entry_price"] * (1.0 - stop_pct / 100.0)
             self._place_trailing_stop_order(pair, state, hard_stop)
             state["active"] = bool(state.get("stop_order_id"))
             return
@@ -513,61 +581,83 @@ class BotWorker:
             return
 
         # 2) Trailing phase (enabled once trail_activation_pct profit is reached):
-        #    the stop trails trail_distance_pct below the highest price and
-        #    only ever moves UP — never down. The existing stop is kept until
-        #    a strictly higher trail stop is accepted (new order first, then
-        #    cancel of the old one inside _place_trailing_stop_order), so a
-        #    failed replacement never leaves the position unprotected.
-        gain_pct = (state["highest_price"] - state["entry_price"]) / state["entry_price"] * 100.0
+        #    the stop trails trail_distance_pct behind the most favourable price
+        #    and only ever moves in the favourable direction — up for a long,
+        #    DOWN for a short. The existing stop is kept until a strictly better
+        #    trail stop is accepted (new order first, then cancel of the old one
+        #    inside _place_trailing_stop_order), so a failed replacement never
+        #    leaves the position unprotected.
+        if is_short:
+            gain_pct = (state["entry_price"] - state["highest_price"]) / state["entry_price"] * 100.0
+        else:
+            gain_pct = (state["highest_price"] - state["entry_price"]) / state["entry_price"] * 100.0
         if gain_pct < self.trail_activation_pct:
             state["active"] = bool(state.get("stop_order_id"))
             return
 
-        trail_stop = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
-        # Breakeven floor. With activation (1.0%) smaller than the trail
-        # distance (1.5%), `highest * 0.985` sits BELOW entry right after
-        # activation — the position would be stopped out at a loss the moment
-        # trailing engaged, however strong the trend. Pin the trail stop at
-        # entry plus a buffer that covers round-trip taker fees.
-        breakeven_stop = state["entry_price"] * (
-            1.0 + self.trail_breakeven_buffer_pct / 100.0
-        )
-        if trail_stop < breakeven_stop:
-            trail_stop = breakeven_stop
+        if is_short:
+            trail_stop = state["highest_price"] * (1.0 + self.trail_distance_pct / 100.0)
+            # Breakeven floor (mirrored): the stop must not sit ABOVE entry once
+            # trailing engages, or a healthy short would be stopped out at a loss
+            # the moment it activated. The buffer covers round-trip taker fees.
+            breakeven_stop = state["entry_price"] * (
+                1.0 - self.trail_breakeven_buffer_pct / 100.0
+            )
+            if trail_stop > breakeven_stop:
+                trail_stop = breakeven_stop
+        else:
+            trail_stop = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
+            # Breakeven floor. With activation (1.0%) smaller than the trail
+            # distance (1.5%), `highest * 0.985` sits BELOW entry right after
+            # activation — the position would be stopped out at a loss the moment
+            # trailing engaged, however strong the trend. Pin the trail stop at
+            # entry plus a buffer that covers round-trip taker fees.
+            breakeven_stop = state["entry_price"] * (
+                1.0 + self.trail_breakeven_buffer_pct / 100.0
+            )
+            if trail_stop < breakeven_stop:
+                trail_stop = breakeven_stop
         current_stop = state.get("stop_price")
 
         # 2b. Strategy custom_stoploss hook: give the active strategy a
         # chance to tighten the stop on every tick. The hook returns a
         # stoploss fraction relative to current_rate (negative, e.g. -0.02
-        # = stop 2% below current rate). Its candidate stop only applies
-        # when it is strictly HIGHER than both the trail stop and the
-        # current stop — the hook can raise the stop but never lower it.
+        # = stop 2% below current rate) — the LONG convention. It is therefore
+        # only consulted for longs; a short's stop sits above the rate and the
+        # hook's sign would have to be guessed, so it is skipped rather than
+        # misapplied.
         hook_stop = None
-        try:
-            hook_pct = self.strategy.custom_stoploss(
-                pair,
-                state,
-                int(time.time() * 1000),
-                current_price,
-            )
-            if hook_pct is not None and current_price > 0:
-                candidate = current_price * (1.0 + float(hook_pct))
-                # A valid hook stop sits BELOW the current rate (hook_pct is
-                # negative); reject candidates at/above the rate or <= 0.
-                if 0 < candidate < current_price:
-                    hook_stop = candidate
-        except Exception as hook_exc:
-            logger.debug(f"custom_stoploss hook skipped for {pair}: {hook_exc}")
+        if not is_short:
+            try:
+                hook_pct = self.strategy.custom_stoploss(
+                    pair,
+                    state,
+                    int(time.time() * 1000),
+                    current_price,
+                )
+                if hook_pct is not None and current_price > 0:
+                    candidate = current_price * (1.0 + float(hook_pct))
+                    # A valid hook stop sits BELOW the current rate (hook_pct is
+                    # negative); reject candidates at/above the rate or <= 0.
+                    if 0 < candidate < current_price:
+                        hook_stop = candidate
+            except Exception as hook_exc:
+                logger.debug(f"custom_stoploss hook skipped for {pair}: {hook_exc}")
 
-        # Strictly higher only: a pullback that re-tests the same high must
-        # NOT replace the stop (trail_stop == current_stop). Without this,
-        # every tick at the prior high re-places an identical stop and the
-        # "never moves down" invariant breaks on floating-point equality.
-        target_stop = max(trail_stop, hook_stop) if hook_stop is not None else trail_stop
-        if current_stop is None or target_stop > float(current_stop) + 1e-9:
+        # Strictly better only: a pullback that re-tests the same extreme must
+        # NOT replace the stop (trail_stop == current_stop). Without this, every
+        # tick at the prior extreme re-places an identical stop.
+        if is_short:
+            target_stop = min(trail_stop, hook_stop) if hook_stop is not None else trail_stop
+            improve = current_stop is None or target_stop < float(current_stop) - 1e-9
+        else:
+            target_stop = max(trail_stop, hook_stop) if hook_stop is not None else trail_stop
+            improve = current_stop is None or target_stop > float(current_stop) + 1e-9
+        if improve:
             logger.info(
-                f"Trailing stop for {pair} moving UP: {trail_stop:.6f} "
-                f"(prev {current_stop}, high {state['highest_price']:.6f})"
+                f"Trailing stop for {pair} moving "
+                f"{'DOWN' if is_short else 'UP'}: {target_stop:.6f} "
+                f"(prev {current_stop}, best {state['highest_price']:.6f})"
             )
             self._place_trailing_stop_order(pair, state, target_stop)
         state["active"] = bool(state.get("stop_order_id"))
@@ -583,17 +673,19 @@ class BotWorker:
         PAPI rejects it with -1116 "Invalid orderType", which is why the
         previous implementation left every position unprotected.
         """
+        direction = state.get("direction", LONG)
         if stop_price is None:
-            stop_price = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
+            if direction == SHORT:
+                stop_price = state["highest_price"] * (1.0 + self.trail_distance_pct / 100.0)
+            else:
+                stop_price = state["highest_price"] * (1.0 - self.trail_distance_pct / 100.0)
 
-        # Get position size
+        # Get position size (abs: a short's positionAmt is negative)
         try:
             positions = self.exchange.fetch_positions(pair)
             pos_qty = 0.0
             for p in positions:
-                amt = float(p.get("positionAmt", 0))
-                if amt > 0:
-                    pos_qty += amt
+                pos_qty += abs(float(p.get("positionAmt", 0) or 0))
             if pos_qty <= 0:
                 return
         except Exception as e:
@@ -626,7 +718,8 @@ class BotWorker:
             client_order_id = _client_order_id("ts", pair)
             order = self.exchange.create_conditional_stop_order(
                 symbol=pair,
-                side="SELL",
+                # A protective stop always CLOSES: BUY for a short, SELL for a long.
+                side=_close_side(direction),
                 stop_price=stop_price,
                 client_algo_id=client_order_id,
             )
@@ -674,7 +767,7 @@ class BotWorker:
                 try:
                     restored = self.exchange.create_conditional_stop_order(
                         symbol=pair,
-                        side="SELL",
+                        side=_close_side(state.get("direction", LONG)),
                         stop_price=previous_stop_price,
                         client_algo_id=_client_order_id("ts", pair),
                     )
@@ -706,15 +799,17 @@ class BotWorker:
     def _entry_blocked_by_protection(self, pair: str) -> bool:
         return pair in self._protection_failures
 
-    def _emergency_reduce_only_exit(self, pair: str, quantity: float, reason: str) -> bool:
-        """Close a long position immediately with reduce-only MARKET, failing closed."""
+    def _emergency_reduce_only_exit(
+        self, pair: str, quantity: float, reason: str, direction: str = LONG
+    ) -> bool:
+        """Close a position immediately with reduce-only MARKET, failing closed."""
         if time.time() < self._risk_exit_inflight_until.get(pair, 0.0):
             return True
         try:
             order = self.exchange.create_order(
                 symbol=pair,
                 order_type="MARKET",
-                side="SELL",
+                side=_close_side(direction),
                 amount=quantity,
                 reduce_only=True,
                 client_order_id=_client_order_id("risk", pair),
@@ -752,7 +847,9 @@ class BotWorker:
             return 0.0
         return self.tp_r * r_pct
 
-    def _take_profit_exit(self, pair: str, quantity: float, reason: str) -> bool:
+    def _take_profit_exit(
+        self, pair: str, quantity: float, reason: str, direction: str = LONG
+    ) -> bool:
         """Close a long at the strategy's declared take-profit (reduce-only).
 
         The take-profit is enforced here rather than as a resting exchange order
@@ -766,7 +863,7 @@ class BotWorker:
             order = self.exchange.create_order(
                 symbol=pair,
                 order_type="MARKET",
-                side="SELL",
+                side=_close_side(direction),
                 amount=quantity,
                 reduce_only=True,
                 client_order_id=_client_order_id("tp", pair),
@@ -864,14 +961,18 @@ class BotWorker:
         self._stop_forever = True
 
     def trade_now(self) -> dict:
-        """Find the most recent entry signal across all pairs and execute a market buy.
-        Returns a dict with the result for Telegram notification."""
+        """Find the most recent entry signal across all pairs and execute it.
+
+        Considers both sides: the most recent breakout (up or down) is taken in
+        its own direction. Returns a dict with the result for Telegram.
+        """
         import pandas as pd
 
         best_pair = None
         best_price = None
         best_signal_time = 0
         best_tag = ""
+        best_direction = LONG
 
         for pair in self.pairs:
             try:
@@ -885,17 +986,24 @@ class BotWorker:
                 df = self.strategy.populate_indicators(df, metadata)
                 df = self.strategy.populate_entry_trend(df, metadata)
 
-                # Find the most recent enter_long==1 bar
-                entry_bars = df[df["enter_long"] == 1]
-                if entry_bars.empty:
+                # Most recent LONG or SHORT entry bar, whichever is newer.
+                candidates = []
+                long_bars = df[df["enter_long"] == 1]
+                if not long_bars.empty:
+                    candidates.append((int(long_bars.iloc[-1]["timestamp"]), LONG, long_bars.iloc[-1]))
+                if self.allow_shorts:
+                    short_bars = df[df["enter_short"] == 1]
+                    if not short_bars.empty:
+                        candidates.append((int(short_bars.iloc[-1]["timestamp"]), SHORT, short_bars.iloc[-1]))
+                if not candidates:
                     continue
-                last_entry = entry_bars.iloc[-1]
-                sig_time = int(last_entry["timestamp"])
+                sig_time, direction, last_entry = max(candidates, key=lambda c: c[0])
                 if sig_time > best_signal_time:
                     best_signal_time = sig_time
                     best_pair = pair
                     best_price = float(last_entry["close"])
                     best_tag = last_entry.get("enter_tag", "manual")
+                    best_direction = direction
             except Exception as e:
                 logger.warning(f"trade_now: error scanning {pair}: {e}")
                 continue
@@ -939,12 +1047,14 @@ class BotWorker:
             order = self.exchange.create_order(
                 symbol=best_pair,
                 order_type="MARKET",
-                side="BUY",
+                side=_entry_side(best_direction),
                 amount=quantity,
                 reduce_only=False,
                 client_order_id=client_order_id,
             )
-            logger.info(f"TRADE_NOW executed: {best_pair} qty={quantity:.4f}")
+            logger.info(
+                f"TRADE_NOW executed: {best_pair} ({best_direction}) qty={quantity:.4f}"
+            )
             return {
                 "success": True,
                 "pair": best_pair,
@@ -1042,8 +1152,28 @@ class BotWorker:
                 # is never executed twice.
                 last_closed = df.iloc[-2] if len(df) >= 2 else df.iloc[-1]
                 candle_ms = int(last_closed["timestamp"])
-                entry_signal = int(last_closed.get("enter_long", 0)) == 1
-                exit_signal = int(last_closed.get("exit_long", 0)) == 1
+                entry_long_signal = int(last_closed.get("enter_long", 0) or 0) == 1
+                entry_short_signal = (
+                    self.allow_shorts
+                    and int(last_closed.get("enter_short", 0) or 0) == 1
+                )
+                # A candle can only break one side, but guard the impossible
+                # combination explicitly rather than silently preferring long.
+                if entry_long_signal and entry_short_signal:
+                    logger.warning(
+                        f"{pair}: both enter_long and enter_short set on candle "
+                        f"{int(last_closed['timestamp'])}; ignoring the signal."
+                    )
+                    entry_long_signal = entry_short_signal = False
+                entry_direction = (
+                    LONG if entry_long_signal else (SHORT if entry_short_signal else None)
+                )
+                entry_signal = entry_direction is not None
+
+                exit_long_signal = int(last_closed.get("exit_long", 0) or 0) == 1
+                exit_short_signal = int(last_closed.get("exit_short", 0) or 0) == 1
+                exit_signal = exit_long_signal or exit_short_signal
+                force_exit = False
 
                 # 5b. Optional exit on max_hold_bars (time-based exit from the
                 # strategy's params). If the position was opened self.max_hold_bars
@@ -1055,6 +1185,7 @@ class BotWorker:
                         bars_held = (candle_ms - entry_ts) // _candle_ms(self.strategy.timeframe)
                         if bars_held >= self.max_hold_bars:
                             exit_signal = True
+                            force_exit = True
                             last_closed["exit_tag"] = f"max_hold_{self.max_hold_bars}bars"
                             logger.info(
                                 f"TIME EXIT on {pair}: held {bars_held} bars >= {self.max_hold_bars}"
@@ -1087,6 +1218,11 @@ class BotWorker:
                     entry_signal = False
 
                 if entry_signal and self._last_entry_candle_ms.get(pair) != candle_ms:
+                    # `entry_signal` is defined as "one of the directions fired",
+                    # so this cannot be None; the guard makes that explicit for
+                    # the type checker and for anyone reading the order path.
+                    if entry_direction is None:
+                        continue
                     # Risk check before acting on signal
                     balance = self.wallets.get_total("USDT")
                     allowed, reason = self.risk_manager.can_open_trade(balance)
@@ -1320,11 +1456,23 @@ class BotWorker:
                             )
                             self._last_entry_candle_ms[pair] = candle_ms
                             continue
-                        client_order_id = _client_order_id("l", pair)
+                        # One position per pair: these are net positions, so an
+                        # opposite entry would flip the trade instead of opening
+                        # a second one. Refuse to stack.
+                        if self._pair_has_open_position(pair):
+                            logger.info(
+                                f"ENTRY on {pair} skipped: a position is already open "
+                                f"on this pair."
+                            )
+                            self._last_entry_candle_ms[pair] = candle_ms
+                            continue
+                        client_order_id = _client_order_id(
+                            "s" if entry_direction == SHORT else "l", pair
+                        )
                         order = self.exchange.create_order(
                             symbol=pair,
                             order_type="LIMIT",
-                            side="BUY",
+                            side=_entry_side(entry_direction),
                             amount=quantity,
                             price=price,
                             time_in_force="GTX",
@@ -1339,7 +1487,7 @@ class BotWorker:
                         self._open_signal_limit_client_id[pair] = client_order_id
                         self._open_signal_limit_since[pair] = time.time()
                         logger.info(
-                            f"ENTRY (LIMIT) on {pair} @ {price:.6f} "
+                            f"ENTRY (LIMIT, {entry_direction}) on {pair} @ {price:.6f} "
                             f"qty={quantity:.4f} dev={dev_pct:.3f}% "
                             f"GTX ttl={self.entry_limit_expires_secs}s {order}"
                         )
@@ -1463,17 +1611,36 @@ class BotWorker:
                     try:
                         positions = self.exchange.fetch_positions(pair)
                         pos_qty = 0.0
+                        direction = None
                         for p in positions:
-                            amt = float(p.get("positionAmt", 0))
-                            if amt > 0:
-                                pos_qty += amt
-                        if pos_qty > 0:
+                            amt = float(p.get("positionAmt", 0) or 0)
+                            if amt != 0:
+                                pos_qty += abs(amt)
+                                direction = (
+                                    LONG if amt > 0 else SHORT
+                                )
+                        # The exit signal must match the position it is closing.
+                        # A break BELOW the channel is an exit for a long, but it
+                        # is the short's ENTRY — acting on it while short would
+                        # close the trade at the worst possible moment.
+                        if direction is not None and not force_exit:
+                            wants_exit = (
+                                exit_long_signal if direction == LONG else exit_short_signal
+                            )
+                            if not wants_exit:
+                                logger.debug(
+                                    f"EXIT on {pair} ignored: candle breaks against "
+                                    f"the open {direction} position."
+                                )
+                                self._last_exit_candle_ms.pop(pair, None)
+                                continue
+                        if pos_qty > 0 and direction is not None:
                             # LIMIT at the exit signal price, GTX, reduce_only
                             client_order_id = _client_order_id("x", pair)
                             order = self.exchange.create_order(
                                 symbol=pair,
                                 order_type="LIMIT",
-                                side="SELL",
+                                side=_close_side(direction),
                                 amount=pos_qty,
                                 price=price,
                                 time_in_force="GTX",
@@ -1526,11 +1693,13 @@ class BotWorker:
             try:
                 positions = self.exchange.fetch_positions(pair)
                 pos_qty = 0.0
+                direction = None
                 for p in positions:
-                    amt = float(p.get("positionAmt", 0))
-                    if amt > 0:
-                        pos_qty += amt
-                if pos_qty > 0:
+                    amt = float(p.get("positionAmt", 0) or 0)
+                    if amt != 0:
+                        pos_qty += abs(amt)
+                        direction = LONG if amt > 0 else SHORT
+                if pos_qty > 0 and direction is not None:
                     # Use exchange-reported entryPrice; a ticker snapshot is not a valid
                     # substitute and can miss an immediate adverse move after a fill.
                     entry_ref = next(
@@ -1547,6 +1716,23 @@ class BotWorker:
                                 pair, entry_ref,
                                 entry_candle_ms=self._last_entry_candle_ms.get(pair),
                                 initial_stop_pct=stop_pct,
+                                direction=direction,
+                            )
+                        elif self._trail_state[pair].get("direction") != direction:
+                            # Net position flipped (or the state is from a prior
+                            # trade): re-key the state to the position actually
+                            # open, otherwise every stop/target is mirrored.
+                            logger.warning(
+                                f"{pair}: position is now {direction} but trail state "
+                                f"said {self._trail_state[pair].get('direction')}; resetting."
+                            )
+                            self._clear_trailing_stop(pair)
+                            stop_pct = self._atr_stop_pct(pair, entry_ref)
+                            self._init_trailing_stop(
+                                pair, entry_ref,
+                                entry_candle_ms=self._last_entry_candle_ms.get(pair),
+                                initial_stop_pct=stop_pct,
+                                direction=direction,
                             )
                         # Capture the position's live unrealized PnL in ABSOLUTE
                         # USDT. The risk manager divides _daily_pnl by balance to
@@ -1564,11 +1750,16 @@ class BotWorker:
                         except (TypeError, ValueError):
                             pass
 
+                        is_short_pos = direction == SHORT
+
                         # ── 1) Protect first ──
                         # Place/refresh the protective stop (and trail it) BEFORE
                         # any exit decision, so a position is never left
                         # unprotected while the take-profit is being evaluated.
-                        loss_pct = (entry_ref - current_price) / entry_ref * 100.0
+                        if is_short_pos:
+                            loss_pct = (current_price - entry_ref) / entry_ref * 100.0
+                        else:
+                            loss_pct = (entry_ref - current_price) / entry_ref * 100.0
                         if loss_pct >= self.max_position_loss_pct:
                             _st = self._trail_state[pair]
                             if not _st.get("stop_order_id") and not _st.get("exchange_stop_assumed"):
@@ -1577,6 +1768,7 @@ class BotWorker:
                                     pos_qty,
                                     f"{self.max_position_loss_pct:g}% position-loss stop "
                                     f"without exchange stop",
+                                    direction=direction,
                                 )
                         else:
                             self._update_trailing_stop(pair, current_price)
@@ -1589,16 +1781,20 @@ class BotWorker:
                         # live position against a fabricated 0.48% R.
                         tp_pct = self._tp_target_pct(pair)
                         if tp_pct > 0 and pair not in self._tp_exit_submitted:
-                            gain_pct = (current_price - entry_ref) / entry_ref * 100.0
+                            if is_short_pos:
+                                gain_pct = (entry_ref - current_price) / entry_ref * 100.0
+                            else:
+                                gain_pct = (current_price - entry_ref) / entry_ref * 100.0
                             if gain_pct >= tp_pct:
                                 logger.info(
-                                    f"TAKE-PROFIT hit on {pair}: +{gain_pct:.2f}% >= "
-                                    f"{tp_pct:.2f}% ({self.tp_r:g}R)"
+                                    f"TAKE-PROFIT hit on {pair} ({direction}): "
+                                    f"+{gain_pct:.2f}% >= {tp_pct:.2f}% ({self.tp_r:g}R)"
                                 )
                                 self._take_profit_exit(
                                     pair,
                                     pos_qty,
                                     f"{self.tp_r:g}R target (+{gain_pct:.2f}%)",
+                                    direction=direction,
                                 )
                 else:
                     # Position just closed: feed the realized result into the

@@ -95,6 +95,7 @@ trading:
   # Thereafter, stop price trails at trail_distance_pct below highest price.
   # Uses STOP_LIMIT: when triggered, places a LIMIT at stop price (GTX).
   # Only moves UP (never down). Disabled if trail_distance_pct <= 0.
+  allow_shorts: true
   min_stop_pct: 2.0
   trail_activation_pct: 1.0
   trail_distance_pct: 1.5

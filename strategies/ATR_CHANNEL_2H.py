@@ -1,14 +1,17 @@
 """
 ATR_CHANNEL_2H Strategy for Indian_Crypto_Bot.
-ATR channel breakout strategy on 2h timeframe.
+ATR channel breakout strategy on 2h timeframe — trades BOTH sides.
 
-Rules (long side):
-  entry : close crosses ABOVE mid + atr_mult * ATR   (upper channel breakout)
-  exit  : close crosses BELOW mid - atr_mult * ATR   (lower channel breakdown)
-  stop  : sl_atr_mult * ATR below entry (enforced by the worker's resting stop)
+Rules:
+  LONG  entry : close crosses ABOVE mid + atr_mult * ATR  (upper channel break)
+  LONG  exit  : close crosses BELOW mid - atr_mult * ATR  (lower channel break)
+  SHORT entry : close crosses BELOW mid - atr_mult * ATR  (lower channel break)
+  SHORT exit  : close crosses ABOVE mid + atr_mult * ATR  (upper channel break)
+  stop  : sl_atr_mult * ATR from entry (enforced by the worker's resting stop;
+          above entry for a short, below for a long)
   target: tp_r * R, where R is the same ATR-based stop distance (worker-side)
 
-The exit crossover is deliberately kept as the declared design; it is a SLOW
+The crossover exit is deliberately kept as the declared design; it is a SLOW
 exit, which is why the take-profit exists. Without tp_r being enforced, every
 winner round-tripped through the midline before booking.
 """
@@ -115,34 +118,56 @@ class ATR_CHANNEL_2H(IStrategy):
     def populate_entry_trend(
         self, dataframe: DataFrame, metadata: dict
     ) -> DataFrame:
-        """Generate long entry signals on upward channel breakout."""
+        """Generate long AND short entry signals on channel breakouts."""
         dataframe["enter_long"] = 0
+        dataframe["enter_short"] = 0
         dataframe["enter_tag"] = ""
 
-        # Entry: close crosses above upper channel band.
+        # Long: close crosses above the upper channel band.
         # (The previous `volume > 0` clause was removed: every real candle has
         # positive volume, so it filtered nothing while implying it did.)
-        condition = (dataframe["close"] > dataframe["upper"]) & (
+        long_condition = (dataframe["close"] > dataframe["upper"]) & (
             dataframe["prev_close"] <= dataframe["prev_upper"]
         )
-        dataframe.loc[condition, "enter_long"] = 1
-        dataframe.loc[condition, "enter_tag"] = "atr_channel_breakout_up"
+        dataframe.loc[long_condition, "enter_long"] = 1
+        dataframe.loc[long_condition, "enter_tag"] = "atr_channel_breakout_up"
+
+        # Short: close crosses below the lower channel band. The exact mirror —
+        # down-breakouts are the same edge in the other direction, and excluding
+        # them meant sitting out every bearish leg.
+        short_condition = (dataframe["close"] < dataframe["lower"]) & (
+            dataframe["prev_close"] >= dataframe["prev_lower"]
+        )
+        dataframe.loc[short_condition, "enter_short"] = 1
+        dataframe.loc[short_condition & ~long_condition, "enter_tag"] = (
+            "atr_channel_breakout_down"
+        )
 
         return dataframe
 
     def populate_exit_trend(
         self, dataframe: DataFrame, metadata: dict
     ) -> DataFrame:
-        """Generate long exit signals on downward channel breakout."""
+        """Generate long and short exit signals (opposite channel breakouts)."""
         dataframe["exit_long"] = 0
+        dataframe["exit_short"] = 0
         dataframe["exit_tag"] = ""
 
-        # Exit: close crosses below lower channel band.
-        condition = (dataframe["close"] < dataframe["lower"]) & (
+        # Long exits when price crosses back below the lower band.
+        long_exit = (dataframe["close"] < dataframe["lower"]) & (
             dataframe["prev_close"] >= dataframe["prev_lower"]
         )
-        dataframe.loc[condition, "exit_long"] = 1
-        dataframe.loc[condition, "exit_tag"] = "atr_channel_breakout_down"
+        dataframe.loc[long_exit, "exit_long"] = 1
+        dataframe.loc[long_exit, "exit_tag"] = "atr_channel_breakout_down"
+
+        # Short exits when price crosses back above the upper band.
+        short_exit = (dataframe["close"] > dataframe["upper"]) & (
+            dataframe["prev_close"] <= dataframe["prev_upper"]
+        )
+        dataframe.loc[short_exit, "exit_short"] = 1
+        dataframe.loc[short_exit & ~long_exit, "exit_tag"] = (
+            "atr_channel_breakout_up"
+        )
 
         return dataframe
 

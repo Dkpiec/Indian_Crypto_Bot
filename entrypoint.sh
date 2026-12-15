@@ -96,6 +96,8 @@ trading:
   # Floor for the ATR-derived stop distance (R). A 1xATR stop on a 2h chart can
   # be a fraction of a percent — inside noise and fees — and the take-profit is
   # sized from R, so a tiny R yields a target one wiggle reaches.
+  # Take both sides of a channel break. false = long-only book.
+  allow_shorts: ${ALLOW_SHORTS:-true}
   min_stop_pct: ${MIN_STOP_PCT:-2.0}
   trail_activation_pct: ${TRAIL_ACTIVATION_PCT:-1.0}
   trail_distance_pct: ${TRAIL_DISTANCE_PCT:-1.5}
