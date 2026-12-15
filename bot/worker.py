@@ -881,12 +881,18 @@ class BotWorker:
                 # entry.
                 adx_val = float(last_closed.get("adx", 0) or 0) if "adx" in last_closed else None
                 regime_ok, regime_reason = self.risk_manager.check_regime_filter(adx=adx_val)
-                ticker_for_liq = {}
+                # 24h quote volume for the liquidity gate. None means "could
+                # not be measured" and the gate skips it; it must never be 0,
+                # which vetoes every entry (the old code read quoteVolume off
+                # the price-only ticker, so volume was always 0 and no entry
+                # could ever pass).
                 try:
-                    ticker_for_liq = self.exchange.fetch_ticker(pair) or {}
-                except Exception:
-                    ticker_for_liq = {}
-                vol_usdt = float(ticker_for_liq.get("quoteVolume", 0) or 0)
+                    vol_usdt = self.exchange.fetch_24h_volume(pair)
+                except Exception as exc:
+                    logger.warning(
+                        f"Liquidity gate skipped for {pair} (volume unavailable): {exc}"
+                    )
+                    vol_usdt = None
                 spread_pct = None  # papi does not expose spread; skip that gate
                 liq_ok, liq_reason = self.risk_manager.check_liquidity(
                     spread_pct=spread_pct, volume_usdt=vol_usdt

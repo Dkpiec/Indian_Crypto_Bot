@@ -77,7 +77,12 @@ class BinancePapiExchange:
         """Fetch latest ticker price.
 
         Includes 24h changePercent when the exchange provides it (used by
-        RiskManager.check_regime_filter as a trend gate)."""
+        RiskManager.check_regime_filter as a trend gate).
+
+        NOTE: this endpoint carries no volume field — use fetch_24h_volume()
+        for the liquidity gate. Reading quoteVolume off this dict silently
+        yields 0 and vetoes every entry.
+        """
         if self._client is None:
             return {"symbol": symbol, "last": 0.0, "changePercent": 0.0}
         papi_symbol = self._to_papi_symbol(symbol)
@@ -87,6 +92,28 @@ class BinancePapiExchange:
         last = float(data.get("price", 0))
         change = float(data.get("priceChangePercent", 0) or data.get("changePercent", 0) or 0)
         return {"symbol": symbol, "last": last, "changePercent": change}
+
+    def fetch_24h_volume(self, symbol: str) -> float | None:
+        """Return 24h USDT quote volume for *symbol*, or None if unknown.
+
+        None means "could not be measured" and the liquidity gate skips it.
+        Returning 0 instead would veto every entry — which is exactly what
+        happened while this data was read from the price-only ticker.
+        """
+        if self._client is None:
+            return None
+        try:
+            papi_symbol = self._to_papi_symbol(symbol)
+            data = self._client.get_ticker_24hr(papi_symbol)
+            if isinstance(data, list):
+                data = data[0] if data else {}
+            raw = (data or {}).get("quoteVolume")
+            if raw is None:
+                return None
+            return float(raw)
+        except Exception as exc:
+            logger.warning(f"24h volume unavailable for {symbol}: {exc}")
+            return None
 
     # ── Account & Balance ──
 

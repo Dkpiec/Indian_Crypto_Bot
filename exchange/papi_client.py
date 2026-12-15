@@ -398,6 +398,15 @@ class PapiClient:
         params = {"symbol": symbol} if symbol else {}
         return self.signed_request("GET", "/ticker/price", params=params, signed=False)
 
+    def get_ticker_24hr(self, symbol: Optional[str] = None) -> Any:
+        """GET /ticker/24hr (fapi, unsigned) — 24h stats incl. quoteVolume.
+
+        Free public market data; routes to fapi like /klines. The entry
+        liquidity gate needs quoteVolume and papi exposes no market data.
+        """
+        params = {"symbol": symbol} if symbol else {}
+        return self.signed_request("GET", "/ticker/24hr", params=params, signed=False)
+
     def create_order(
         self,
         symbol: str,
