@@ -881,22 +881,11 @@ class BotWorker:
                 # entry.
                 adx_val = float(last_closed.get("adx", 0) or 0) if "adx" in last_closed else None
                 regime_ok, regime_reason = self.risk_manager.check_regime_filter(adx=adx_val)
-                # 24h quote volume for the liquidity gate. None means "could
-                # not be measured" and the gate skips it; it must never be 0,
-                # which vetoes every entry (the old code read quoteVolume off
-                # the price-only ticker, so volume was always 0 and no entry
-                # could ever pass).
-                try:
-                    vol_usdt = self.exchange.fetch_24h_volume(pair)
-                except Exception as exc:
-                    logger.warning(
-                        f"Liquidity gate skipped for {pair} (volume unavailable): {exc}"
-                    )
-                    vol_usdt = None
-                spread_pct = None  # papi does not expose spread; skip that gate
-                liq_ok, liq_reason = self.risk_manager.check_liquidity(
-                    spread_pct=spread_pct, volume_usdt=vol_usdt
-                )
+                # NOTE: the liquidity gate is evaluated inside the entry branch
+                # below, not here. The 24h volume needs an exchange request, and
+                # this block runs on every tick for every pair — an eager call
+                # would be hundreds of requests a minute for a gate that only
+                # matters at the moment of entry.
 
                 if entry_signal and self._last_entry_candle_ms.get(pair) == candle_ms:
                     logger.debug(f"ENTRY signal on {pair} already acted on candle {candle_ms}; skipping duplicate")
@@ -929,6 +918,21 @@ class BotWorker:
                         logger.info(f"ENTRY on {pair} vetoed by regime filter: {regime_reason}")
                         self._last_entry_candle_ms[pair] = candle_ms
                         continue
+
+                    # Liquidity gate: fetch 24h quote volume only now that an
+                    # entry is actually about to be placed. None (unmeasurable)
+                    # skips the gate; 0 would block every entry, which is the
+                    # bug this replaced.
+                    try:
+                        vol_usdt = self.exchange.fetch_24h_volume(pair)
+                    except Exception as exc:
+                        logger.warning(
+                            f"Liquidity gate skipped for {pair} (volume unavailable): {exc}"
+                        )
+                        vol_usdt = None
+                    liq_ok, liq_reason = self.risk_manager.check_liquidity(
+                        spread_pct=None, volume_usdt=vol_usdt
+                    )
                     if not liq_ok:
                         logger.info(f"ENTRY on {pair} vetoed by liquidity filter: {liq_reason}")
                         self._last_entry_candle_ms[pair] = candle_ms
