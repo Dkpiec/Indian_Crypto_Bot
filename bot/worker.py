@@ -342,6 +342,7 @@ class BotWorker:
             "stop_client_id": None,
             "active": False,
             "initial_stop_pct": initial_stop_pct,
+            "exchange_stop_assumed": False,
         }
         self._position_entry_prices[pair] = entry_price
         if entry_candle_ms is not None:
@@ -378,13 +379,19 @@ class BotWorker:
         #    comes from the strategy's ATR when the signal bar has one
         #    (sl_atr_mult), otherwise we fall back to the config-level
         #    max_position_loss_pct.
-        if not state.get("stop_order_id"):
+        if not state.get("stop_order_id") and not state.get("exchange_stop_assumed"):
             stop_pct = state.get("initial_stop_pct")
             if stop_pct is None:
                 stop_pct = self.max_position_loss_pct
             hard_stop = state["entry_price"] * (1.0 - stop_pct / 100.0)
             self._place_trailing_stop_order(pair, state, hard_stop)
             state["active"] = bool(state.get("stop_order_id"))
+            return
+
+        # An adopted exchange stop cannot be identified, so it cannot be
+        # replaced. Leave it in place and stop re-attempting on every tick.
+        if state.get("exchange_stop_assumed"):
+            state["active"] = True
             return
 
         # 2) Trailing phase (enabled once trail_activation_pct profit is reached):
@@ -465,8 +472,28 @@ class BotWorker:
             logger.warning(f"Could not fetch position for trailing stop {pair}: {e}")
             return
 
-        # Keep the existing protection until replacement is accepted.
+        # A closePosition=true conditional stop is EXCLUSIVE per symbol +
+        # direction: Binance rejects a second one with -4130 ("An open stop or
+        # take profit order with GTE and closePosition in the direction is
+        # existing"). The existing stop must therefore be cancelled BEFORE the
+        # replacement is placed — the "place new, then cancel old" pattern that
+        # works for ordinary orders can never succeed for this order type.
         previous_stop_id = state.get("stop_order_id")
+        previous_stop_price = state.get("stop_price")
+        if previous_stop_id:
+            try:
+                self.exchange.cancel_conditional_stop_order(
+                    pair, algo_id=previous_stop_id
+                )
+            except Exception as cancel_exc:
+                logger.warning(
+                    "Could not cancel previous protective stop for %s before "
+                    "replacement: %s",
+                    pair,
+                    cancel_exc,
+                )
+            state["stop_order_id"] = None
+
         try:
             client_order_id = _client_order_id("ts", pair)
             order = self.exchange.create_conditional_stop_order(
@@ -478,17 +505,11 @@ class BotWorker:
             new_stop_id = order.get("algoId")
             if new_stop_id is None:
                 raise RuntimeError("exchange accepted stop without returning algoId")
-            if previous_stop_id and previous_stop_id != new_stop_id:
-                try:
-                    self.exchange.cancel_conditional_stop_order(
-                        pair, algo_id=previous_stop_id
-                    )
-                except Exception as cancel_exc:
-                    logger.error("New stop is live but prior stop cancel failed for %s: %s", pair, cancel_exc)
             state["stop_order_id"] = new_stop_id
             state["stop_client_id"] = client_order_id
             state["stop_price"] = stop_price
             state["active"] = True
+            state["exchange_stop_assumed"] = False
             self._protection_failures.discard(pair)
             logger.info(
                 f"Protective STOP_MARKET placed for {pair}: stop={stop_price:.6f}, qty={pos_qty:.4f}"
@@ -501,6 +522,50 @@ class BotWorker:
                     f"High: `{state['highest_price']:.6f}`"
                 )
         except Exception as e:
+            msg = str(e)
+            if "-4130" in msg or "closePosition" in msg:
+                # An unidentified stop already occupies the exclusive slot.
+                # This is the normal state right after a restart (stop state is
+                # in-memory) and the position IS protected, so adopt it: do not
+                # flag a protection failure and do not let the loss fallback
+                # close a position that already has a stop.
+                state["stop_order_id"] = None
+                state["exchange_stop_assumed"] = True
+                state["active"] = True
+                self._protection_failures.discard(pair)
+                logger.warning(
+                    "Protective stop for %s already exists on the exchange "
+                    "(-4130); adopting it. Trailing will not ratchet this "
+                    "position, and it stays protected until it closes.",
+                    pair,
+                )
+                return
+            # The replacement failed after the old stop was cancelled: restore
+            # the previous stop so the position is not left unprotected.
+            if previous_stop_price:
+                try:
+                    restored = self.exchange.create_conditional_stop_order(
+                        symbol=pair,
+                        side="SELL",
+                        stop_price=previous_stop_price,
+                        client_algo_id=_client_order_id("ts", pair),
+                    )
+                    state["stop_order_id"] = restored.get("algoId")
+                    state["stop_price"] = previous_stop_price
+                    state["active"] = state["stop_order_id"] is not None
+                    logger.warning(
+                        "Replacement stop failed for %s; restored the previous "
+                        "stop at %.6f",
+                        pair,
+                        previous_stop_price,
+                    )
+                    return
+                except Exception as restore_exc:
+                    logger.critical(
+                        "Replacement AND restore both failed for %s: %s",
+                        pair,
+                        restore_exc,
+                    )
             logger.critical("Failed to place protective STOP_MARKET for %s: %s", pair, e, exc_info=True)
             state["stop_order_id"] = None
             state["active"] = False
@@ -1315,7 +1380,8 @@ class BotWorker:
                             pass
                         loss_pct = (entry_ref - current_price) / entry_ref * 100.0
                         if loss_pct >= self.max_position_loss_pct:
-                            if not self._trail_state[pair].get("stop_order_id"):
+                            _st = self._trail_state[pair]
+                            if not _st.get("stop_order_id") and not _st.get("exchange_stop_assumed"):
                                 self._emergency_reduce_only_exit(pair, pos_qty, "5% position-loss stop without exchange stop")
                         else:
                             self._update_trailing_stop(pair, current_price)
