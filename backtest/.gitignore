@@ -1,0 +1,3 @@
+backtest/data/
+backtest/results/trades_*.csv
+__pycache__/
