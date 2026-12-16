@@ -1,0 +1,634 @@
+<!doctype html><html><head><meta charset="utf-8">
+<title>Strategy Specification — ATR_CHANNEL_2H</title><style>
+body{font:14.5px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+ max-width:1000px;margin:0 auto;padding:38px 30px;color:#14181d;background:#fff}
+h1{font-size:27px;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:19px;margin:38px 0 12px;padding-bottom:7px;border-bottom:2px solid #e9ecef}
+h3{font-size:15.5px;margin:24px 0 8px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13px}
+th{background:#f1f3f5;text-align:left;padding:7px 10px;border-bottom:2px solid #dee2e6;font-weight:600}
+td{padding:6px 10px;border-bottom:1px solid #f1f3f5;vertical-align:top}
+code{background:#f1f3f5;padding:1px 5px;border-radius:3px;font-size:12.5px;
+ font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+pre{background:#f8f9fa;border:1px solid #e9ecef;border-radius:7px;padding:14px;overflow-x:auto;font-size:12.5px}
+pre code{background:none;padding:0}
+hr{border:0;border-top:1px solid #e9ecef;margin:30px 0}
+blockquote{margin:12px 0;padding:2px 16px;border-left:4px solid #dee2e6;color:#495057}
+strong{font-weight:650}
+</style></head><body><h1 id="strategy-specification-atr_channel_2h-as-deployed">Strategy Specification — ATR_CHANNEL_2H (as deployed)</h1>
+<p><strong>Status:</strong> live on Binance Portfolio Margin via Coolify (app <code>bg5vip79utvoc9zhhbzvok2k</code>)
+<strong>Document scope:</strong> the rules the bot actually executes, read from source. Where the code and
+the commented intent disagree, the code is documented and the divergence is flagged.
+<strong>Backtest verdict:</strong> negative expectancy in 19/19 tested configurations — see §12. This
+document describes what runs, not what works.</p>
+<hr />
+<h2 id="1-identity">1. Identity</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Strategy class</td>
+<td><code>ATR_CHANNEL_2H</code> (<code>strategies/ATR_CHANNEL_2H.py</code>)</td>
+</tr>
+<tr>
+<td>Execution engine</td>
+<td>custom worker, <code>bot/worker.py</code> (not Freqtrade)</td>
+</tr>
+<tr>
+<td>Venue</td>
+<td>Binance Portfolio Margin (PAPI), USDⓈ-M perpetuals</td>
+</tr>
+<tr>
+<td>Position mode</td>
+<td>one-way (<code>positionSide: BOTH</code>), net positions</td>
+</tr>
+<tr>
+<td>Timeframe</td>
+<td><strong>2h</strong> candles; signals act on the last <strong>closed</strong> bar</td>
+</tr>
+<tr>
+<td>Universe</td>
+<td>29 pairs (config <code>pairlists[0].pairs</code>)</td>
+</tr>
+<tr>
+<td>Loop interval</td>
+<td>5 s (<code>internals.process_throttle_secs</code>)</td>
+</tr>
+<tr>
+<td>Heartbeat</td>
+<td>60 s</td>
+</tr>
+</tbody>
+</table>
+<p>Universe: BTC, ETH, SOL, BNB, XRP, DOGE, ADA, AVAX, DOT, LINK, POL, UNI, ATOM, LTC, FIL, APT,
+ARB, OP, NEAR, SUI, TRX, WIF, FET, RENDER, INJ, TIA, SEI, JUP, PENDLE — all <code>…/USDT:USDT</code>.</p>
+<hr />
+<h2 id="2-indicators">2. Indicators</h2>
+<p>Computed on the closed series; the worker reads <code>iloc[-2]</code>, i.e. the last <strong>completed</strong> candle,
+never the forming one.</p>
+<table>
+<thead>
+<tr>
+<th>Indicator</th>
+<th>Definition</th>
+<th>Period</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ATR</td>
+<td><code>SMA(true_range, 14)</code>, <code>TR = max(H−L, |H−prevC|, |L−prevC|)</code></td>
+<td>14</td>
+</tr>
+<tr>
+<td>mid</td>
+<td><code>SMA(close, 40)</code></td>
+<td>40</td>
+</tr>
+<tr>
+<td>upper</td>
+<td><code>mid + atr_mult × ATR</code></td>
+<td>atr_mult = 1.5</td>
+</tr>
+<tr>
+<td>lower</td>
+<td><code>mid − atr_mult × ATR</code></td>
+<td>atr_mult = 1.5</td>
+</tr>
+<tr>
+<td>ADX</td>
+<td>Wilder, 14</td>
+<td>computed, <strong>gate disabled</strong> (§9)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="3-entry-signal">3. Entry signal</h2>
+<p>Evaluated on each closed 2h candle, per pair:</p>
+<ul>
+<li><strong>Long:</strong> <code>close &gt; upper</code> <strong>and</strong> <code>prev_close ≤ prev_upper</code> (upward channel breakout)</li>
+<li><strong>Short:</strong> <code>close &lt; lower</code> <strong>and</strong> <code>prev_close ≥ prev_lower</code> (downward channel breakout)</li>
+</ul>
+<p>Crossover semantics — the previous candle must have been inside the band, so a price that simply
+sits outside the channel does not re-trigger. If a candle sets both (impossible in practice) the
+signal is discarded with a warning.</p>
+<p>There is <strong>no volume condition in the strategy</strong>. An earlier <code>volume &gt; 0</code> clause was removed
+because every real candle satisfies it; liquidity is instead gated at the worker (§9).</p>
+<hr />
+<h2 id="4-exit-rules">4. Exit rules</h2>
+<p>Four paths, checked in this order on every tick:</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Exit</th>
+<th>Trigger</th>
+<th>Order</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><strong>Protective stop</strong></td>
+<td>price reaches the resting stop</td>
+<td>exchange-side <code>STOP_MARKET</code>, <code>closePosition=true</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong>Take-profit</strong></td>
+<td>favourable move ≥ <code>tp_r × R</code> (§8)</td>
+<td><code>MARKET</code> <code>reduceOnly</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong>Channel exit</strong></td>
+<td><strong>long:</strong> close crosses below <code>lower</code>; <strong>short:</strong> close crosses above <code>upper</code></td>
+<td><code>LIMIT</code> GTX <code>reduceOnly</code>, 5 s retry, 1800 s TTL</td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>Time exit</strong></td>
+<td>120 closed 2h candles held (= 10 days)</td>
+<td><code>MARKET</code></td>
+</tr>
+<tr>
+<td>—</td>
+<td><strong>Emergency</strong></td>
+<td>adverse move ≥ 5% with no exchange stop on the book</td>
+<td><code>MARKET</code> <code>reduceOnly</code></td>
+</tr>
+</tbody>
+</table>
+<p>The channel exit is honoured <strong>only if it matches the open side</strong>: a break below the channel is a
+long's exit but a short's <em>entry</em>, so it is ignored while short (and vice versa).</p>
+<p>The protective stop is placed <strong>before</strong> the take-profit is evaluated, so a position is never
+unprotected while an exit decision is being made.</p>
+<hr />
+<h2 id="5-position-sizing">5. Position sizing</h2>
+<p><code>trading.use_full_balance: true</code>:</p>
+<pre><code>margin_per_slot = free_USDT / max_open_trades          (max_open_trades = 4)
+notional        = margin_per_slot × leverage           (leverage = 5)
+quantity        = notional / entry_price
+</code></pre>
+<p>Free balance is used rather than total, to avoid the Binance <code>-2019</code> margin rejection when all
+four slots are filled. <strong>Max 4 concurrent positions.</strong> An entry is refused outright when the pair
+already holds a position — these are net positions, so an opposite entry would flip the trade
+rather than open a second one.</p>
+<hr />
+<h2 id="6-order-execution">6. Order execution</h2>
+<p><strong>Entry</strong> — post-only limit, never a market order:</p>
+<ul>
+<li><code>LIMIT</code>, <code>timeInForce=GTX</code> (post-only) at the signal candle's close</li>
+<li>Skipped when <code>|live − signal| / signal &gt; entry_max_deviation_pct</code> (1.0%). If the live price
+  cannot be read the entry is <strong>skipped</strong>, not market-bought — the gate exists to avoid chasing.</li>
+<li>TTL 1800 s; if unfilled it expires and the next signal may re-place it</li>
+<li>Duplicate protection (all three must pass): per-candle mark, no resting order with client-order
+  prefix <code>l</code>/<code>s</code> on the book, and no open position on the pair. The resting-order check <strong>fails
+  closed</strong> — an unreadable book is treated as "already resting".</li>
+</ul>
+<p><strong>Protective stop</strong> — resting on the exchange so it survives a process death:</p>
+<pre><code>POST /algo/order
+  algoType      = CONDITIONAL
+  type          = STOP_MARKET
+  triggerPrice  = &lt;stop level, tick-rounded&gt;
+  workingType   = MARK_PRICE
+  closePosition = true
+  positionSide  = BOTH
+  side          = SELL (long)  |  BUY (short)
+</code></pre>
+<p><strong>Take-profit / emergency / time exit</strong> — <code>MARKET</code>, <code>reduceOnly=true</code>, side = opposite of the
+position.</p>
+<p><strong>Exchange constraint that shapes the design:</strong> Binance permits only <strong>one</strong> <code>closePosition=true</code>
+algo order per symbol+direction (error <code>-4130</code>). That slot is spent on the protective stop, so
+the take-profit cannot be a resting order and is implemented as a market exit instead.</p>
+<p><code>STOP_LIMIT</code> is not used: PAPI rejects it (<code>-1116 Invalid orderType</code>).</p>
+<hr />
+<h2 id="7-protective-stop-and-trailing">7. Protective stop and trailing</h2>
+<p><strong>Stop distance (R), fixed at entry:</strong></p>
+<pre><code>R = clamp( sl_atr_mult × ATR(last closed bar) / entry_price × 100 ,  min_stop_pct ,  max_position_loss_pct )
+  = clamp( 1.0 × ATR / price × 100 ,  2.0% ,  5.0% )
+</code></pre>
+<p>The 2% floor exists because a 1×ATR stop on a 2h chart of a low-priced coin can be a fraction of
+a percent — inside noise and fees — and the take-profit is sized from R, so a tiny R produces a
+target one wiggle reaches. The 5% ceiling bounds the loss per trade.</p>
+<p>initial stop = <code>entry × (1 − R)</code> for a long, <code>entry × (1 + R)</code> for a short.</p>
+<p><strong>Trailing</strong> (only once in profit):</p>
+<table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Activation</td>
+<td>+1.0% favourable move</td>
+</tr>
+<tr>
+<td>Trail distance</td>
+<td>1.5% behind the most favourable price</td>
+</tr>
+<tr>
+<td>Breakeven floor</td>
+<td><code>entry × (1 + 0.1%)</code> long / <code>entry × (1 − 0.1%)</code> short</td>
+</tr>
+<tr>
+<td>Direction</td>
+<td>ratchets one way only — up for longs, <strong>down</strong> for shorts</td>
+</tr>
+<tr>
+<td>Replacement</td>
+<td>place the new stop <strong>first</strong>, then cancel the old one</td>
+</tr>
+</tbody>
+</table>
+<p>The floor exists because activation (1.0%) is smaller than the trail distance (1.5%): without it
+the first trail stop lands <em>below</em> entry and the position is stopped out at a loss the moment
+trailing engages. The buffer covers round-trip taker fees. Replacement order (new before cancel)
+means a failed replacement never leaves the position naked.</p>
+<p><strong>Restart behaviour:</strong> if the stored stop is gone from the exchange it is re-placed from the
+recorded price; if the exchange already holds an adopted stop for a position this process did not
+open, that stop is trusted and trailing is suppressed for it rather than double-placing.</p>
+<hr />
+<h2 id="8-take-profit">8. Take-profit</h2>
+<pre><code>target_pct = tp_r × R        (tp_r = 4.0, R ∈ [2%, 5%])  →  8% – 20% price move
+</code></pre>
+<p>Applied as a <code>reduceOnly MARKET</code> when the favourable move reaches the target, guarded by a 30 s
+in-flight window and one attempt per position.</p>
+<p><strong>Trap that was fixed and must not regress:</strong> the target is computed only for positions this
+process opened (<code>entered_here</code>). For an inherited position there is no entry-time R, and deriving
+one from <em>today's</em> ATR produced a fabricated 1.93% "4R target" that closed a live TRX position at
++2.17% — an exit nobody chose. Inherited positions therefore get the stop and trail, and no
+take-profit.</p>
+<hr />
+<h2 id="9-risk-gates">9. Risk gates</h2>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>Value</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Daily loss</td>
+<td>5% of balance</td>
+<td>circuit breaker until UTC midnight</td>
+</tr>
+<tr>
+<td>Consecutive losses</td>
+<td>3</td>
+<td>circuit breaker</td>
+</tr>
+<tr>
+<td>ADX (<code>min_adx_for_entry</code>)</td>
+<td><strong>0 — disabled</strong></td>
+<td>column is computed but the gate is off</td>
+</tr>
+<tr>
+<td>Spread</td>
+<td>≤ 0.5%</td>
+<td>entry rejected when wider</td>
+</tr>
+<tr>
+<td>24h quote volume</td>
+<td>≥ 100,000 USDT</td>
+<td>entry rejected below; <code>None</code> (unreadable) skips the check rather than blocking</td>
+</tr>
+<tr>
+<td>Protection gate</td>
+<td>—</td>
+<td>no entry while the pair's stop is missing or unconfirmed</td>
+</tr>
+</tbody>
+</table>
+<p>Breaker state (daily PnL, consecutive losses, flag) <strong>persists</strong> to
+<code>/app/persistence/risk_state.json</code> (Coolify persistent volume) and is materialised on boot, so a
+losing streak survives a deploy. The daily reset clears the consecutive-loss counter too —
+otherwise three losses on one day would latch the breaker permanently.</p>
+<hr />
+<h2 id="10-direction-handling">10. Direction handling</h2>
+<p>Direction is <strong>derived from the position's sign</strong> (<code>positionAmt</code>), never assumed:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Long</th>
+<th>Short</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Entry side</td>
+<td>BUY</td>
+<td>SELL</td>
+</tr>
+<tr>
+<td>Closing side (stop / TP / emergency / exit)</td>
+<td>SELL</td>
+<td>BUY</td>
+</tr>
+<tr>
+<td>Stop position</td>
+<td>below entry</td>
+<td><strong>above</strong> entry</td>
+</tr>
+<tr>
+<td>Stop ratchet</td>
+<td>up</td>
+<td><strong>down</strong></td>
+</tr>
+<tr>
+<td>Gain</td>
+<td><code>(price − entry) / entry</code></td>
+<td><code>(entry − price) / entry</code></td>
+</tr>
+<tr>
+<td>Loss</td>
+<td><code>(entry − price) / entry</code></td>
+<td><code>(price − entry) / entry</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>trading.allow_shorts: true</code> enables the short side; <code>false</code> reverts to a long-only book.
+Client-order prefixes: <code>l</code> long entry, <code>s</code> short entry, <code>x</code> signal exit, <code>ts</code> trailing stop,
+<code>tp</code> take-profit, <code>risk</code> emergency.</p>
+<p>The <code>custom_stoploss</code> hook is consulted for <strong>longs only</strong> — it returns a stop as a negative
+fraction of the current rate (a long convention), which is meaningless for a short and would park
+a short's stop below the market where it can never trigger.</p>
+<hr />
+<h2 id="11-effective-configuration">11. Effective configuration</h2>
+<p>Override via environment variable in <code>entrypoint.sh</code> / Coolify.</p>
+<h3 id="trading">trading</h3>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Value</th>
+<th>Env</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>leverage</code></td>
+<td>5</td>
+<td><code>LEVERAGE</code></td>
+</tr>
+<tr>
+<td><code>use_full_balance</code></td>
+<td>true</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>allow_shorts</code></td>
+<td>true</td>
+<td><code>ALLOW_SHORTS</code></td>
+</tr>
+<tr>
+<td><code>min_stop_pct</code></td>
+<td>2.0</td>
+<td><code>MIN_STOP_PCT</code></td>
+</tr>
+<tr>
+<td><code>trail_activation_pct</code></td>
+<td>1.0</td>
+<td><code>TRAIL_ACTIVATION_PCT</code></td>
+</tr>
+<tr>
+<td><code>trail_distance_pct</code></td>
+<td>1.5</td>
+<td><code>TRAIL_DISTANCE_PCT</code></td>
+</tr>
+<tr>
+<td><code>trail_breakeven_buffer_pct</code></td>
+<td>0.1</td>
+<td><code>TRAIL_BREAKEVEN_BUFFER_PCT</code></td>
+</tr>
+<tr>
+<td><code>entry_max_deviation_pct</code></td>
+<td>1.0</td>
+<td><code>ENTRY_MAX_DEVIATION_PCT</code></td>
+</tr>
+<tr>
+<td><code>entry_limit_expires_secs</code></td>
+<td>1800</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>exit_limit_expires_secs</code> / <code>exit_retry_secs</code></td>
+<td>1800 / 5</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>force_exit_order_type</code></td>
+<td>MARKET</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<h3 id="strategy">strategy</h3>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>atr_period</code> / <code>atr_mult</code> / <code>chan_lookback</code></td>
+<td>14 / 1.5 / 40</td>
+</tr>
+<tr>
+<td><code>sl_atr_mult</code></td>
+<td>1.0</td>
+</tr>
+<tr>
+<td><code>tp_r</code></td>
+<td>4.0</td>
+</tr>
+<tr>
+<td><code>max_hold_bars</code></td>
+<td>120 (10 days on 2h)</td>
+</tr>
+<tr>
+<td><code>max_open_trades</code></td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>max_position_loss_pct</code></td>
+<td>5.0</td>
+</tr>
+<tr>
+<td><code>stoploss</code></td>
+<td>−0.05 (used only as the fallback for <code>max_position_loss_pct</code>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="risk">risk</h3>
+<p><code>max_daily_loss_pct</code> 5.0 · <code>max_consecutive_losses</code> 3 · <code>min_adx_for_entry</code> 0 ·
+<code>max_spread_pct</code> 0.5 · <code>min_volume_usdt</code> 100000 · <code>state_path</code> <code>/app/persistence/risk_state.json</code></p>
+<hr />
+<h2 id="12-backtested-performance-and-why-this-strategy-should-be-stopped">12. Backtested performance — and why this strategy should be stopped</h2>
+<p>2 years (2024-12-15 → 2026-12-15), 29 pairs, 254,069 bars, 0.14% round-trip friction.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Live config</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Trades</td>
+<td>4,376 (6.06/day)</td>
+</tr>
+<tr>
+<td>Win rate</td>
+<td>41.0%</td>
+</tr>
+<tr>
+<td>Profit factor</td>
+<td>0.88</td>
+</tr>
+<tr>
+<td>Net</td>
+<td><strong>−100%</strong></td>
+</tr>
+<tr>
+<td>Gross edge / trade</td>
+<td>+0.021R</td>
+</tr>
+<tr>
+<td>Friction / trade</td>
+<td><strong>0.063R</strong></td>
+</tr>
+<tr>
+<td>Zero-fee counterfactual</td>
+<td><strong>−69.4%</strong> (PF 0.97)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>19 of 19 configurations lose 83–100%</strong> (TP 2/2.5/3/4R, trail on/off, ADX ≥ 25, 200-SMA
+  filter, maker fees, 1%-risk sizing, limit entries). Best PF reached: 0.95.</li>
+<li><strong>97.7% of exits are the trailing stop</strong>, at an average of −0.012R (breakeven minus fees).
+  The 4R target fires 44 times in 4,376 trades (1.0%).</li>
+<li>Friction is ~3× the gross edge, so net expectancy is −0.042R per trade at any position size —
+  sizing only changes how fast the account is consumed.</li>
+<li>Shorts (PF 0.96) beat longs (PF 0.77) but still lost, in a market that fell 80%.</li>
+</ul>
+<p>Full report: <code>backtest/results/REPORT.html</code>. A viable alternative archetype (1-day Donchian
+breakout, PF 1.72–2.82, parameter-stable out-of-sample) is documented there and is <strong>not</strong> wired
+into this bot.</p>
+<hr />
+<h2 id="13-defect-history-fixed-do-not-regress">13. Defect history (fixed — do not regress)</h2>
+<table>
+<thead>
+<tr>
+<th>Fix</th>
+<th>Why it mattered</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tp_r</code> actually enforced</td>
+<td>It was read and never used: the advertised 4R take-profit did not exist</td>
+</tr>
+<tr>
+<td>Short side implemented end-to-end</td>
+<td>Closing orders were hardcoded SELL; a short would have been "protected" by selling more</td>
+</tr>
+<tr>
+<td><code>min_stop_pct</code> floor (2%)</td>
+<td>A sub-1% R made the R-sized target reachable by noise</td>
+</tr>
+<tr>
+<td>Breakeven floor on the trail</td>
+<td>Activation &lt; trail distance put the first stop below entry</td>
+</tr>
+<tr>
+<td>ATR from the closed bar</td>
+<td>The forming candle's ATR was read, so the stop moved with an incomplete bar</td>
+</tr>
+<tr>
+<td>Take-profit requires entry-time R</td>
+<td>An R from today's ATR closed a live position against a fabricated target</td>
+</tr>
+<tr>
+<td>Risk state persisted</td>
+<td>Every deploy silently reset the daily-loss and streak breakers</td>
+</tr>
+<tr>
+<td>Duplicate-entry guards</td>
+<td>Restart lost the in-memory marks; the exchange-side check fails closed</td>
+</tr>
+<tr>
+<td><code>entry_min_deviation_pct</code> removed</td>
+<td>Documented and accepted but read by no code path</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="14-code-map">14. Code map</h2>
+<table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>Location</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Indicators, entry/exit signals</td>
+<td><code>strategies/ATR_CHANNEL_2H.py</code></td>
+</tr>
+<tr>
+<td>Config → strategy params</td>
+<td><code>bot/main.py::apply_config_to_strategy</code></td>
+</tr>
+<tr>
+<td>Tick loop, entries, exits, sizing</td>
+<td><code>bot/worker.py::_process_locked</code></td>
+</tr>
+<tr>
+<td>Stop distance and trailing</td>
+<td><code>bot/worker.py::_atr_stop_pct</code>, <code>_update_trailing_stop</code></td>
+</tr>
+<tr>
+<td>Take-profit</td>
+<td><code>bot/worker.py::_tp_target_pct</code>, <code>_take_profit_exit</code></td>
+</tr>
+<tr>
+<td>Duplicate guards</td>
+<td><code>bot/worker.py::_has_resting_entry_order</code>, <code>_pair_has_open_position</code></td>
+</tr>
+<tr>
+<td>Risk gates and persistence</td>
+<td><code>utils/risk_manager.py</code></td>
+</tr>
+<tr>
+<td>Algo stop construction</td>
+<td><code>exchange/papi_client.py::create_um_algo_order</code></td>
+</tr>
+<tr>
+<td>Effective config</td>
+<td><code>entrypoint.sh</code>, <code>config.yaml</code></td>
+</tr>
+<tr>
+<td>Backtest harness</td>
+<td><code>backtest/engine.py</code>, <code>run_backtest.py</code>, <code>verify_trades.py</code></td>
+</tr>
+<tr>
+<td>Tests (160)</td>
+<td><code>tests/</code> — <code>test_short_side.py</code>, <code>test_short_entry_path.py</code>, <code>test_strategy_audit.py</code></td>
+</tr>
+</tbody>
+</table></body></html>
