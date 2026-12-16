@@ -1,0 +1,722 @@
+[
+ {
+  "config": "all29 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "IS",
+  "trades": 285,
+  "win": 35.1,
+  "pf": 1.32,
+  "net": 143.2,
+  "dd": 34.8,
+  "expR": 0.243
+ },
+ {
+  "config": "all29 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "OOS",
+  "trades": 330,
+  "win": 29.1,
+  "pf": 0.83,
+  "net": -51.8,
+  "dd": 62.9,
+  "expR": -0.023
+ },
+ {
+  "config": "top10 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "IS",
+  "trades": 229,
+  "win": 34.5,
+  "pf": 1.19,
+  "net": 72.5,
+  "dd": 24.8,
+  "expR": 0.199
+ },
+ {
+  "config": "top10 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "OOS",
+  "trades": 265,
+  "win": 27.5,
+  "pf": 0.77,
+  "net": -57.0,
+  "dd": 69.1,
+  "expR": -0.085
+ },
+ {
+  "config": "top5 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "IS",
+  "trades": 179,
+  "win": 35.8,
+  "pf": 1.31,
+  "net": 99.5,
+  "dd": 18.8,
+  "expR": 0.277
+ },
+ {
+  "config": "top5 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "OOS",
+  "trades": 219,
+  "win": 32.0,
+  "pf": 1.0,
+  "net": -1.2,
+  "dd": 58.9,
+  "expR": 0.074
+ },
+ {
+  "config": "top10 | both sides vs long-only",
+  "window": "IS",
+  "trades": 116,
+  "win": 32.8,
+  "pf": 1.11,
+  "net": 18.3,
+  "dd": 26.2,
+  "expR": 0.155
+ },
+ {
+  "config": "top10 | both sides vs long-only",
+  "window": "OOS",
+  "trades": 155,
+  "win": 22.6,
+  "pf": 0.7,
+  "net": -49.6,
+  "dd": 50.7,
+  "expR": -0.151
+ },
+ {
+  "config": "top10 | trend: none",
+  "window": "IS",
+  "trades": 272,
+  "win": 34.2,
+  "pf": 1.18,
+  "net": 73.2,
+  "dd": 30.3,
+  "expR": 0.179
+ },
+ {
+  "config": "top10 | trend: none",
+  "window": "OOS",
+  "trades": 307,
+  "win": 26.4,
+  "pf": 0.77,
+  "net": -70.8,
+  "dd": 78.5,
+  "expR": -0.125
+ },
+ {
+  "config": "top10 | trend: ema_cross",
+  "window": "IS",
+  "trades": 238,
+  "win": 35.3,
+  "pf": 1.17,
+  "net": 66.8,
+  "dd": 31.7,
+  "expR": 0.187
+ },
+ {
+  "config": "top10 | trend: ema_cross",
+  "window": "OOS",
+  "trades": 269,
+  "win": 27.1,
+  "pf": 0.77,
+  "net": -58.3,
+  "dd": 66.4,
+  "expR": -0.087
+ },
+ {
+  "config": "top10 | trend: both",
+  "window": "IS",
+  "trades": 211,
+  "win": 36.0,
+  "pf": 1.26,
+  "net": 94.1,
+  "dd": 29.2,
+  "expR": 0.238
+ },
+ {
+  "config": "top10 | trend: both",
+  "window": "OOS",
+  "trades": 261,
+  "win": 26.4,
+  "pf": 0.74,
+  "net": -61.9,
+  "dd": 71.8,
+  "expR": -0.112
+ },
+ {
+  "config": "top10 | donchian 40",
+  "window": "IS",
+  "trades": 180,
+  "win": 37.2,
+  "pf": 1.39,
+  "net": 130.5,
+  "dd": 28.2,
+  "expR": 0.313
+ },
+ {
+  "config": "top10 | donchian 40",
+  "window": "OOS",
+  "trades": 229,
+  "win": 26.6,
+  "pf": 0.82,
+  "net": -42.9,
+  "dd": 50.0,
+  "expR": -0.05
+ },
+ {
+  "config": "top10 | donchian 10",
+  "window": "IS",
+  "trades": 264,
+  "win": 30.7,
+  "pf": 1.05,
+  "net": 17.4,
+  "dd": 29.9,
+  "expR": 0.105
+ },
+ {
+  "config": "top10 | donchian 10",
+  "window": "OOS",
+  "trades": 289,
+  "win": 30.4,
+  "pf": 0.96,
+  "net": -17.1,
+  "dd": 57.4,
+  "expR": 0.044
+ },
+ {
+  "config": "top10 | vol 1.0x",
+  "window": "IS",
+  "trades": 235,
+  "win": 32.8,
+  "pf": 1.12,
+  "net": 47.3,
+  "dd": 29.4,
+  "expR": 0.162
+ },
+ {
+  "config": "top10 | vol 1.0x",
+  "window": "OOS",
+  "trades": 269,
+  "win": 29.0,
+  "pf": 0.81,
+  "net": -51.6,
+  "dd": 65.7,
+  "expR": -0.06
+ },
+ {
+  "config": "top10 | vol 1.5x",
+  "window": "IS",
+  "trades": 206,
+  "win": 33.0,
+  "pf": 1.21,
+  "net": 69.1,
+  "dd": 26.6,
+  "expR": 0.207
+ },
+ {
+  "config": "top10 | vol 1.5x",
+  "window": "OOS",
+  "trades": 257,
+  "win": 24.5,
+  "pf": 0.68,
+  "net": -68.9,
+  "dd": 72.8,
+  "expR": -0.153
+ },
+ {
+  "config": "top10 | no channel exit",
+  "window": "IS",
+  "trades": 223,
+  "win": 34.5,
+  "pf": 1.21,
+  "net": 86.0,
+  "dd": 25.9,
+  "expR": 0.224
+ },
+ {
+  "config": "top10 | no channel exit",
+  "window": "OOS",
+  "trades": 259,
+  "win": 29.3,
+  "pf": 0.81,
+  "net": -51.1,
+  "dd": 63.8,
+  "expR": -0.059
+ },
+ {
+  "config": "top10 | tp 2.0R",
+  "window": "IS",
+  "trades": 268,
+  "win": 39.6,
+  "pf": 1.22,
+  "net": 90.1,
+  "dd": 25.9,
+  "expR": 0.188
+ },
+ {
+  "config": "top10 | tp 2.0R",
+  "window": "OOS",
+  "trades": 312,
+  "win": 32.4,
+  "pf": 0.83,
+  "net": -49.7,
+  "dd": 60.3,
+  "expR": -0.042
+ },
+ {
+  "config": "top10 | tp 4.0R",
+  "window": "IS",
+  "trades": 208,
+  "win": 31.7,
+  "pf": 1.15,
+  "net": 50.2,
+  "dd": 31.8,
+  "expR": 0.187
+ },
+ {
+  "config": "top10 | tp 4.0R",
+  "window": "OOS",
+  "trades": 250,
+  "win": 26.4,
+  "pf": 0.72,
+  "net": -61.5,
+  "dd": 69.1,
+  "expR": -0.113
+ },
+ {
+  "config": "top10 | sl 2.0 ATR",
+  "window": "IS",
+  "trades": 185,
+  "win": 34.6,
+  "pf": 1.1,
+  "net": 22.3,
+  "dd": 30.1,
+  "expR": 0.113
+ },
+ {
+  "config": "top10 | sl 2.0 ATR",
+  "window": "OOS",
+  "trades": 229,
+  "win": 30.6,
+  "pf": 0.82,
+  "net": -39.6,
+  "dd": 54.5,
+  "expR": -0.052
+ },
+ {
+  "config": "top10 | sl 3.0 ATR",
+  "window": "IS",
+  "trades": 152,
+  "win": 36.2,
+  "pf": 1.15,
+  "net": 19.5,
+  "dd": 21.5,
+  "expR": 0.099
+ },
+ {
+  "config": "top10 | sl 3.0 ATR",
+  "window": "OOS",
+  "trades": 189,
+  "win": 34.4,
+  "pf": 0.8,
+  "net": -28.8,
+  "dd": 44.4,
+  "expR": -0.052
+ },
+ {
+  "config": "top10 | hold 10 bars",
+  "window": "IS",
+  "trades": 262,
+  "win": 40.8,
+  "pf": 1.26,
+  "net": 104.0,
+  "dd": 21.2,
+  "expR": 0.208
+ },
+ {
+  "config": "top10 | hold 10 bars",
+  "window": "OOS",
+  "trades": 338,
+  "win": 33.4,
+  "pf": 0.76,
+  "net": -61.9,
+  "dd": 67.1,
+  "expR": -0.076
+ },
+ {
+  "config": "top10 | full-balance sizing",
+  "window": "IS",
+  "trades": 198,
+  "win": 35.4,
+  "pf": 0.78,
+  "net": -85.5,
+  "dd": 95.5,
+  "expR": 0.25
+ },
+ {
+  "config": "top10 | full-balance sizing",
+  "window": "OOS",
+  "trades": 239,
+  "win": 26.8,
+  "pf": 0.75,
+  "net": -99.8,
+  "dd": 99.9,
+  "expR": -0.075
+ },
+ {
+  "config": "all29 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "IS",
+  "trades": 33,
+  "win": 39.4,
+  "pf": 1.1,
+  "net": 3.8,
+  "dd": 13.2,
+  "expR": 0.102
+ },
+ {
+  "config": "all29 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "OOS",
+  "trades": 77,
+  "win": 46.8,
+  "pf": 1.19,
+  "net": 16.0,
+  "dd": 24.6,
+  "expR": 0.143
+ },
+ {
+  "config": "top10 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "IS",
+  "trades": 25,
+  "win": 44.0,
+  "pf": 1.0,
+  "net": -0.0,
+  "dd": 19.3,
+  "expR": 0.036
+ },
+ {
+  "config": "top10 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "OOS",
+  "trades": 53,
+  "win": 52.8,
+  "pf": 2.08,
+  "net": 57.5,
+  "dd": 11.4,
+  "expR": 0.474
+ },
+ {
+  "config": "top5 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "IS",
+  "trades": 15,
+  "win": 46.7,
+  "pf": 1.32,
+  "net": 4.4,
+  "dd": 11.0,
+  "expR": 0.186
+ },
+ {
+  "config": "top5 | base 4H Donchian20 +SMA200 +vol1.2",
+  "window": "OOS",
+  "trades": 40,
+  "win": 62.5,
+  "pf": 3.45,
+  "net": 76.8,
+  "dd": 6.9,
+  "expR": 0.771
+ },
+ {
+  "config": "top10 | both sides vs long-only",
+  "window": "IS",
+  "trades": 16,
+  "win": 31.2,
+  "pf": 0.91,
+  "net": -2.1,
+  "dd": 15.1,
+  "expR": -0.019
+ },
+ {
+  "config": "top10 | both sides vs long-only",
+  "window": "OOS",
+  "trades": 26,
+  "win": 46.2,
+  "pf": 2.03,
+  "net": 29.8,
+  "dd": 7.6,
+  "expR": 0.551
+ },
+ {
+  "config": "top10 | trend: none",
+  "window": "IS",
+  "trades": 49,
+  "win": 46.9,
+  "pf": 1.32,
+  "net": 16.2,
+  "dd": 17.2,
+  "expR": 0.194
+ },
+ {
+  "config": "top10 | trend: none",
+  "window": "OOS",
+  "trades": 71,
+  "win": 42.3,
+  "pf": 1.23,
+  "net": 16.2,
+  "dd": 17.5,
+  "expR": 0.144
+ },
+ {
+  "config": "top10 | trend: ema_cross",
+  "window": "IS",
+  "trades": 44,
+  "win": 43.2,
+  "pf": 1.15,
+  "net": 6.5,
+  "dd": 16.0,
+  "expR": 0.108
+ },
+ {
+  "config": "top10 | trend: ema_cross",
+  "window": "OOS",
+  "trades": 55,
+  "win": 52.7,
+  "pf": 1.86,
+  "net": 47.8,
+  "dd": 11.5,
+  "expR": 0.396
+ },
+ {
+  "config": "top10 | trend: both",
+  "window": "IS",
+  "trades": 24,
+  "win": 41.7,
+  "pf": 1.06,
+  "net": 1.5,
+  "dd": 17.5,
+  "expR": 0.068
+ },
+ {
+  "config": "top10 | trend: both",
+  "window": "OOS",
+  "trades": 51,
+  "win": 54.9,
+  "pf": 2.31,
+  "net": 64.5,
+  "dd": 11.4,
+  "expR": 0.531
+ },
+ {
+  "config": "top10 | donchian 40",
+  "window": "IS",
+  "trades": 23,
+  "win": 34.8,
+  "pf": 0.78,
+  "net": -6.3,
+  "dd": 19.4,
+  "expR": -0.105
+ },
+ {
+  "config": "top10 | donchian 40",
+  "window": "OOS",
+  "trades": 47,
+  "win": 51.1,
+  "pf": 2.01,
+  "net": 48.8,
+  "dd": 9.8,
+  "expR": 0.468
+ },
+ {
+  "config": "top10 | donchian 10",
+  "window": "IS",
+  "trades": 29,
+  "win": 37.9,
+  "pf": 0.97,
+  "net": -1.1,
+  "dd": 16.8,
+  "expR": 0.027
+ },
+ {
+  "config": "top10 | donchian 10",
+  "window": "OOS",
+  "trades": 57,
+  "win": 49.1,
+  "pf": 1.65,
+  "net": 40.8,
+  "dd": 15.1,
+  "expR": 0.343
+ },
+ {
+  "config": "top10 | vol 1.0x",
+  "window": "IS",
+  "trades": 27,
+  "win": 48.1,
+  "pf": 1.2,
+  "net": 5.7,
+  "dd": 16.4,
+  "expR": 0.143
+ },
+ {
+  "config": "top10 | vol 1.0x",
+  "window": "OOS",
+  "trades": 56,
+  "win": 50.0,
+  "pf": 1.82,
+  "net": 47.9,
+  "dd": 12.0,
+  "expR": 0.394
+ },
+ {
+  "config": "top10 | vol 1.5x",
+  "window": "IS",
+  "trades": 23,
+  "win": 43.5,
+  "pf": 1.04,
+  "net": 0.9,
+  "dd": 15.3,
+  "expR": 0.061
+ },
+ {
+  "config": "top10 | vol 1.5x",
+  "window": "OOS",
+  "trades": 45,
+  "win": 57.8,
+  "pf": 2.34,
+  "net": 60.4,
+  "dd": 9.3,
+  "expR": 0.575
+ },
+ {
+  "config": "top10 | no channel exit",
+  "window": "IS",
+  "trades": 25,
+  "win": 44.0,
+  "pf": 1.0,
+  "net": -0.0,
+  "dd": 19.3,
+  "expR": 0.036
+ },
+ {
+  "config": "top10 | no channel exit",
+  "window": "OOS",
+  "trades": 53,
+  "win": 52.8,
+  "pf": 2.08,
+  "net": 57.5,
+  "dd": 11.4,
+  "expR": 0.474
+ },
+ {
+  "config": "top10 | tp 2.0R",
+  "window": "IS",
+  "trades": 26,
+  "win": 53.8,
+  "pf": 1.51,
+  "net": 11.9,
+  "dd": 11.6,
+  "expR": 0.251
+ },
+ {
+  "config": "top10 | tp 2.0R",
+  "window": "OOS",
+  "trades": 57,
+  "win": 50.9,
+  "pf": 1.5,
+  "net": 30.8,
+  "dd": 13.0,
+  "expR": 0.274
+ },
+ {
+  "config": "top10 | tp 4.0R",
+  "window": "IS",
+  "trades": 24,
+  "win": 45.8,
+  "pf": 1.12,
+  "net": 3.2,
+  "dd": 17.8,
+  "expR": 0.104
+ },
+ {
+  "config": "top10 | tp 4.0R",
+  "window": "OOS",
+  "trades": 43,
+  "win": 65.1,
+  "pf": 3.26,
+  "net": 78.7,
+  "dd": 10.2,
+  "expR": 0.735
+ },
+ {
+  "config": "top10 | sl 2.0 ATR",
+  "window": "IS",
+  "trades": 23,
+  "win": 47.8,
+  "pf": 0.9,
+  "net": -2.3,
+  "dd": 17.3,
+  "expR": -0.025
+ },
+ {
+  "config": "top10 | sl 2.0 ATR",
+  "window": "OOS",
+  "trades": 46,
+  "win": 63.0,
+  "pf": 2.47,
+  "net": 54.3,
+  "dd": 10.6,
+  "expR": 0.51
+ },
+ {
+  "config": "top10 | sl 3.0 ATR",
+  "window": "IS",
+  "trades": 22,
+  "win": 54.5,
+  "pf": 1.0,
+  "net": -0.1,
+  "dd": 11.0,
+  "expR": 0.017
+ },
+ {
+  "config": "top10 | sl 3.0 ATR",
+  "window": "OOS",
+  "trades": 42,
+  "win": 59.5,
+  "pf": 1.61,
+  "net": 14.7,
+  "dd": 8.4,
+  "expR": 0.182
+ },
+ {
+  "config": "top10 | hold 10 bars",
+  "window": "IS",
+  "trades": 25,
+  "win": 44.0,
+  "pf": 1.0,
+  "net": -0.0,
+  "dd": 19.3,
+  "expR": 0.036
+ },
+ {
+  "config": "top10 | hold 10 bars",
+  "window": "OOS",
+  "trades": 53,
+  "win": 52.8,
+  "pf": 2.08,
+  "net": 57.5,
+  "dd": 11.4,
+  "expR": 0.474
+ },
+ {
+  "config": "top10 | full-balance sizing",
+  "window": "IS",
+  "trades": 16,
+  "win": 50.0,
+  "pf": 1.19,
+  "net": 45.1,
+  "dd": 80.1,
+  "expR": 0.371
+ },
+ {
+  "config": "top10 | full-balance sizing",
+  "window": "OOS",
+  "trades": 53,
+  "win": 52.8,
+  "pf": 1.41,
+  "net": 484.7,
+  "dd": 78.5,
+  "expR": 0.467
+ }
+]

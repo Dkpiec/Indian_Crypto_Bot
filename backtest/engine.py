@@ -61,6 +61,10 @@ class Params:
     # 'limit_pullback' reproduces the live bot: a post-only limit at the signal
     # close, filled only if the next bar trades back through it, else cancelled.
     entry_mode: str = "next_open"
+    # In-sample / out-of-sample windows (ms epoch). Indicators are still computed
+    # on the full series so the window does not lose its warm-up.
+    start_ms: int = 0
+    end_ms: int = 0
     # friction
     entry_fee: float = TAKER_FEE + SLIPPAGE
     exit_fee: float = TAKER_FEE + SLIPPAGE
@@ -232,6 +236,12 @@ def run(
     }
     arrs = {pair: _arrays(df) for pair, df in prepared.items()}
     timeline = sorted({int(ts) for a in arrs.values() for ts in a["ts"]})
+    if params.start_ms:
+        timeline = [ts for ts in timeline if ts >= params.start_ms]
+    if params.end_ms:
+        timeline = [ts for ts in timeline if ts <= params.end_ms]
+    if not timeline:
+        raise SystemExit("empty window: check BT_START/BT_END against the data range")
 
     res = Result(name=name, initial_equity=initial_equity, equity=initial_equity)
     equity = initial_equity
