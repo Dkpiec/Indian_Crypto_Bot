@@ -1,10 +1,9 @@
-"""Donchian breakout archetype — the family the backtesting standard rates viable.
+"""Backtest alias for the LIVE Donchian strategy.
 
-Implements the benchmarked 4H/1D breakout template rather than the channel
-crossover that failed: a Donchian N-bar breakout, a volume expansion filter, a
-trend-regime filter, wide ATR stops and asymmetric 2.5-3R targets. Tight trailing
-stops and capped targets are deliberately absent — both are documented failure
-modes in crypto trend following.
+The class now lives in strategies/DONCHIAN_1D.py and is imported here rather than
+duplicated, so a change to the live strategy can never leave the backtest
+measuring a different rule set (the same reason the engine drives the real
+strategy classes instead of reimplementing them).
 """
 from __future__ import annotations
 
@@ -15,34 +14,15 @@ import numpy as np
 import pandas as pd
 from pandas import DataFrame
 
-from strategy.interface import IStrategy
-
-logger = logging.getLogger(__name__)
+from strategies.DONCHIAN_1D import DONCHIAN_1D as _LIVE
 
 
-class DONCHIAN_BREAKOUT(IStrategy):
+class DONCHIAN_BREAKOUT(_LIVE):
+    """Alias retained for the existing sweeps; identical behaviour to DONCHIAN_1D."""
+
     name = "DONCHIAN_BREAKOUT"
-    timeframe = "4h"
-    max_open_trades = 2
-    stake_currency = "USDT"
-    stoploss = -0.05
-    minimal_roi = {"0": 100}
-
-    params = {
-        "donchian_n": 20,
-        "exit_donchian_n": 10,
-        "vol_ma": 20,
-        "vol_mult": 1.2,
-        "atr_period": 14,
-        "sl_atr_mult": 1.5,
-        "tp_r": 3.0,
-        "max_hold_bars": 30,
-        "trend_sma": 200,
-        "trend_fast": 20,
-        "trend_slow": 50,
-        "trend_mode": "sma200",     # sma200 | ema_cross | both | none
-        "exit_mode": "donchian",    # donchian | none
-    }
+    timeframe = "4h"          # sweeps override the interval per run
+    params = dict(_LIVE.params)
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         p = self.params

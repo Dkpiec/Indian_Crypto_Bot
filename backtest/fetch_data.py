@@ -19,8 +19,10 @@ BASE = "https://fapi.binance.com/fapi/v1/klines"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, "data")
 
-INTERVAL = "2h"
-BAR_MS = 2 * 60 * 60 * 1000
+INTERVAL = os.environ.get("BT_INTERVAL", "2h")
+_UNITS = {"m": 60_000, "h": 3_600_000, "d": 86_400_000}
+_AMT, _UNIT = int(INTERVAL[:-1]), _UNITS[INTERVAL[-1]]
+BAR_MS = _AMT * _UNIT
 
 
 def symbol_of(pair: str) -> str:

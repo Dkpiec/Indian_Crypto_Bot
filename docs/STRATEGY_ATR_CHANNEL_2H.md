@@ -1,3 +1,9 @@
+> **SUPERSEDED — no longer the live strategy.**
+> Replaced by `DONCHIAN_1D` (see `docs/STRATEGY_DONCHIAN_1D.md`). This document is
+> retained as the accurate record of what ran, and as the reference for the
+> measured reason it was retired: negative expectancy in 19/19 backtested
+> configurations, and -69% with all fees removed.
+
 # Strategy Specification — ATR_CHANNEL_2H (as deployed)
 
 **Status:** live on Binance Portfolio Margin via Coolify (app `bg5vip79utvoc9zhhbzvok2k`)

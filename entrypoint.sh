@@ -24,21 +24,37 @@ telegram:
   chat_id: "${FREQTRADE_TELEGRAM_CHAT_ID}"
 
 strategy:
-  name: ATR_CHANNEL_2H
-  timeframe: 2h
-  max_open_trades: 4
+  # DONCHIAN_1D replaced ATR_CHANNEL_2H. The channel strategy measured negative
+  # expectancy in 19/19 backtested configurations (-83% to -100%), and was still
+  # -69% with ALL fees removed, so no parameter change could rescue it. The 1D
+  # Donchian is the archetype that survived out-of-sample validation
+  # (PF 1.72-2.82, 19/19 neighbouring configs positive OOS).
+  # Revert with STRATEGY_NAME=ATR_CHANNEL_2H (and STRATEGY_TIMEFRAME=2h).
+  name: ${STRATEGY_NAME:-DONCHIAN_1D}
+  timeframe: ${STRATEGY_TIMEFRAME:-1d}
+  max_open_trades: ${MAX_OPEN_TRADES:-2}
   stake_currency: USDT
-  stoploss: -0.05
-  max_position_loss_pct: 5.0
+  stoploss: -0.12
+  # No ceiling on R. A 1-day ATR stop is 8-12%; truncating it at 5% put the stop
+  # inside daily noise on this timeframe. Protection against a large loss comes
+  # from risk-based sizing (trading.risk_pct), not from capping the stop —
+  # capping it would move the stop into the noise band, not reduce the risk.
+  # 99, not 100: the worker validates 0 < max_position_loss_pct < 100. 99 is
+  # operationally "no cap" for a stop that is never above ~15% on 1D.
+  max_position_loss_pct: ${MAX_POSITION_LOSS_PCT:-99.0}
   # Per-strategy parameter overrides. Anything omitted keeps the
   # strategy's own default. Wired in bot/main.py.
   params:
+    donchian_n: ${DONCHIAN_N:-20}
+    exit_donchian_n: ${EXIT_DONCHIAN_N:-10}
+    vol_mult: ${VOL_MULT:-1.2}
     atr_period: ${ATR_PERIOD:-14}
-    atr_mult: ${ATR_MULT:-1.5}
-    chan_lookback: ${CHAN_LOOKBACK:-40}
-    tp_r: ${TP_R:-4.0}
-    sl_atr_mult: ${SL_ATR_MULT:-1.0}
-    max_hold_bars: ${MAX_HOLD_BARS:-120}
+    sl_atr_mult: ${SL_ATR_MULT:-1.5}
+    tp_r: ${TP_R:-2.5}
+    max_hold_bars: ${MAX_HOLD_BARS:-10}
+    trend_sma: ${TREND_SMA:-200}
+    trend_mode: ${TREND_MODE:-sma200}
+    exit_mode: ${EXIT_MODE:-donchian}
 
 risk:
   max_daily_loss_pct: ${MAX_DAILY_LOSS_PCT:-5.0}
@@ -87,7 +103,22 @@ pairlists:
 trading:
   margin_per_trade: 20.0
   leverage: 5
-  use_full_balance: true
+  # Risk-normalised sizing: notional is set so that R (the stop distance the
+  # worker actually places) equals risk_pct of equity. REQUIRED for this
+  # strategy: sized on full_balance the same 1D signal produced 80-88%
+  # drawdowns, because a daily ATR stop is 8-12% of notional rather than the
+  # ~2% the old 2h strategy used — leverage silently multiplies the stop.
+  # The validated figure is 2.0%. On this balance the arithmetic is floored by
+  # Binance's 5 USDT minimum notional: at 2% of ~17 USDT over a ~13% 1D stop the
+  # order is ~2.6 USDT and the API rejects it, so only the lowest-volatility pair
+  # would ever trade. 4.0% is the smallest value at which most of the universe
+  # clears the floor (18 of 29 pairs).
+  # CAVEAT: drawdown scales with the risk fraction. The backtest's 24.6% maxDD on
+  # the full 29-pair universe was measured at 2% risk; ~4% implies roughly 45%.
+  # Set this back to 2.0 (or lower) once equity clears ~50 USDT.
+  sizing_mode: ${SIZING_MODE:-risk}
+  risk_pct: ${RISK_PCT:-4.0}
+  use_full_balance: false
   entry_max_deviation_pct: ${ENTRY_MAX_DEVIATION_PCT:-1.0}
   entry_limit_expires_secs: ${ENTRY_LIMIT_EXPIRES_SECS:-1800}
   exit_limit_expires_secs: ${EXIT_LIMIT_EXPIRES_SECS:-1800}
@@ -98,9 +129,15 @@ trading:
   # sized from R, so a tiny R yields a target one wiggle reaches.
   # Take both sides of a channel break. false = long-only book.
   allow_shorts: ${ALLOW_SHORTS:-true}
-  min_stop_pct: ${MIN_STOP_PCT:-2.0}
-  trail_activation_pct: ${TRAIL_ACTIVATION_PCT:-1.0}
-  trail_distance_pct: ${TRAIL_DISTANCE_PCT:-1.5}
+  # No artificial floor on R for the 1D Donchian: 1.5xATR on a daily chart is
+  # already 8-12%, well clear of noise and fees. (The 2h channel needed a 2%
+  # floor because a 1xATR 2h stop could be a fraction of a percent.)
+  min_stop_pct: ${MIN_STOP_PCT:-0.0}
+  # Trailing DISABLED (activation also 0). A tight trail is a documented failure
+  # mode for this archetype: it scratches the small number of large winners that
+  # pay for the system. The worker treats trail_distance_pct <= 0 as "no trailing".
+  trail_activation_pct: ${TRAIL_ACTIVATION_PCT:-0.0}
+  trail_distance_pct: ${TRAIL_DISTANCE_PCT:-0.0}
   # Breakeven floor for the trailing stop, in percent above entry. Activation
   # (1.0%) is smaller than the trail distance (1.5%), so without this floor the
   # first trail stop sits BELOW entry and stops a healthy winner at a loss.

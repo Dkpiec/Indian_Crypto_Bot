@@ -95,6 +95,7 @@ class TelegramRPC:
                 ("stop", "Stop bot"),
                 ("start", "Resume bot"),
                 ("trade_now", "Enter nearest signal"),
+                ("reset_breaker", "Clear the risk circuit breaker"),
             ]
             try:
                 from telegram import BotCommand
@@ -830,6 +831,8 @@ class TelegramRPC:
             "/forceexit PAIR - Close positions\n"
             "/stop - Stop bot\n"
             "/start - Resume bot\n"
+            "/reset\\_breaker - Clear the risk circuit breaker\n"
+            "/reload\\_conf - Reload config\n"
             "/trade\\_now - Enter nearest signal"
         )
         await update.message.reply_text(text, parse_mode="Markdown")

@@ -234,6 +234,11 @@ class BotWorker:
         self._exit_retry_after: dict[str, float] = {}
         self._risk_exit_inflight_until: dict[str, float] = {}
         self._protection_failures: set[str] = set()
+        # Last risk-block reason we alerted on. The breaker is a state, not an
+        # event: alerting whenever an entry is blocked meant one Telegram message
+        # per pair, per candle, for as long as it stayed latched. None = not
+        # currently blocked.
+        self._breaker_alert_reason: str | None = None
         # Pairs whose take-profit exit has already been submitted for the
         # current position, so a slow fill is not submitted again every tick.
         self._tp_exit_submitted: set[str] = set()
@@ -796,6 +801,26 @@ class BotWorker:
                     f"🚨 Protective stop placement failed for `{pair}`. No automatic close was submitted; verify the live position immediately."
                 )
 
+    def _min_notional(self, pair: str) -> float:
+        """Minimum order notional (USDT) for a symbol.
+
+        Binance rejects orders below the symbol's MIN_NOTIONAL filter. Prefer the
+        exchange's own value when it exposes one, else fall back to the floor
+        documented for USDT-M perpetuals (5 USDT). This matters for risk-based
+        sizing: on a small balance the computed notional can legitimately land
+        under the floor, and every such entry would be rejected at the API with
+        no clear reason in the log.
+        """
+        try:
+            getter = getattr(self.exchange, "get_min_notional", None)
+            if callable(getter):
+                value = getter(pair)
+                if value:
+                    return float(value)
+        except Exception as exc:                      # never fail the entry path
+            logger.debug("minNotional lookup failed for %s: %s", pair, exc)
+        return 5.0
+
     def _entry_blocked_by_protection(self, pair: str) -> bool:
         return pair in self._protection_failures
 
@@ -1228,15 +1253,37 @@ class BotWorker:
                     allowed, reason = self.risk_manager.can_open_trade(balance)
                     if not allowed:
                         logger.warning(f"ENTRY blocked by risk manager on {pair}: {reason}")
-                        if self.rpc_manager:
+                        # Edge-triggered alert. The breaker is a STATE, not an
+                        # event: alerting per pair per candle meant one message
+                        # per pair for as long as it stayed latched (the reported
+                        # Telegram flood). Alert once when it latches, stay quiet
+                        # while it holds, and announce the clear once.
+                        if self.rpc_manager and self._breaker_alert_reason is None:
                             self.rpc_manager.send_message(f"⚠️ *Entry Blocked* `{pair}`\n{reason}")
+                        # Always keep the LATEST reason: it is carried in the
+                        # clear message. The alert itself is edge-triggered on
+                        # the transition into blocked, because the reason string
+                        # mutates while latched (the consecutive-loss check trips
+                        # the circuit-breaker flag, which reports a different
+                        # reason on the next tick) and keying off the text
+                        # re-alerted mid-episode.
+                        self._breaker_alert_reason = reason
                         # Mark the candle as handled. The breaker cannot clear
-                        # mid-candle (it resets at UTC midnight or via /reset), so
-                        # retrying on every tick achieved nothing except resending
-                        # the same Telegram alert every ~20s until the throttle
-                        # caught up. One evaluation per candle per pair.
+                        # mid-candle (it resets at UTC midnight or via
+                        # /reset_breaker), so retrying on every tick achieved
+                        # nothing.
                         self._last_entry_candle_ms[pair] = candle_ms
                         continue
+                    if self._breaker_alert_reason is not None:
+                        # Breaker just cleared — say so once, so the operator
+                        # knows entries resumed without watching the log.
+                        logger.info("Risk breaker cleared: %s", self._breaker_alert_reason)
+                        if self.rpc_manager:
+                            self.rpc_manager.send_message(
+                                f"✅ *Entry block cleared* ({self._breaker_alert_reason})\n"
+                                f"Trading resumed."
+                            )
+                        self._breaker_alert_reason = None
 
                     # Regime + liquidity gates (wired RiskManager checks).
                     # A weak-trend or illiquid market vetoes the entry; the
@@ -1284,6 +1331,51 @@ class BotWorker:
                         margin_usdt = self.wallets.get_free("USDT") / slots
                     else:
                         margin_usdt = trading_conf.get("margin_per_trade", 20.0)
+
+                    # ── Risk-normalised sizing (`sizing_mode: risk`) ──
+                    # Set the notional so that R — the stop distance the worker
+                    # will actually place, from the same _atr_stop_pct used at
+                    # position init — equals `risk_pct` of equity.
+                    #
+                    # Why this exists: the 1D Donchian is validated at 2% risk
+                    # per trade (maxDD 11.9%). Sized on full_balance instead
+                    # (equity/slots x leverage) the SAME signal produced 80-88%
+                    # drawdowns, because a daily ATR stop is 8-12% of notional
+                    # rather than the ~2% the 2h channel ran. Risk per trade is
+                    # what makes the live equity curve comparable to the
+                    # backtest; without it the leverage silently multiplies the
+                    # stop distance.
+                    sizing_mode = str(
+                        trading_conf.get("sizing_mode", "full_balance")
+                    ).lower()
+                    sizing_detail = ""
+                    if sizing_mode == "risk":
+                        risk_pct = float(trading_conf.get("risk_pct", 2.0))
+                        stop_pct = self._atr_stop_pct(pair, price)
+                        equity_now = self.wallets.get_total("USDT")
+                        risk_amount = equity_now * risk_pct / 100.0
+                        target_notional = risk_amount / max(stop_pct, 1e-9) * 100.0
+                        free_margin = self.wallets.get_free("USDT")
+                        # Never allocate more margin than is actually free.
+                        margin_usdt = min(target_notional / leverage, free_margin)
+                        sizing_detail = (
+                            f" | risk={risk_pct:.2f}% equity={equity_now:.2f} "
+                            f"stop={stop_pct:.2f}% notional={target_notional:.2f}"
+                        )
+                        # Binance rejects orders under MIN_NOTIONAL. With risk
+                        # sizing on a small balance this is a live possibility,
+                        # so skip the signal with an explicit reason instead of
+                        # firing an order that is guaranteed to be rejected.
+                        min_notional = self._min_notional(pair)
+                        if margin_usdt * leverage < min_notional:
+                            logger.info(
+                                f"ENTRY on {pair} skipped: notional "
+                                f"{margin_usdt * leverage:.2f} USDT < minNotional "
+                                f"{min_notional:.2f} (risk-based sizing on a small "
+                                f"balance; raise trading.risk_pct)."
+                            )
+                            self._last_entry_candle_ms[pair] = candle_ms
+                            continue
 
                     # Enforce the concurrent-position cap. When the slot is
                     # already full, skip this entry (the signal will not be

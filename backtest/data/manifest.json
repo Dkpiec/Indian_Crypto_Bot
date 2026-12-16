@@ -1,181 +1,181 @@
 {
- "interval": "2h",
- "start_ms": 1734264000000,
- "end_ms": 1797336000000,
+ "interval": "1d",
+ "start_ms": 1734307200000,
+ "end_ms": 1797379200000,
  "pairs": {
   "BTC/USDT:USDT": {
    "symbol": "BTCUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "ETH/USDT:USDT": {
    "symbol": "ETHUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "SOL/USDT:USDT": {
    "symbol": "SOLUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "BNB/USDT:USDT": {
    "symbol": "BNBUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "XRP/USDT:USDT": {
    "symbol": "XRPUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "DOGE/USDT:USDT": {
    "symbol": "DOGEUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "ADA/USDT:USDT": {
    "symbol": "ADAUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "AVAX/USDT:USDT": {
    "symbol": "AVAXUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "DOT/USDT:USDT": {
    "symbol": "DOTUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "LINK/USDT:USDT": {
    "symbol": "LINKUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "POL/USDT:USDT": {
    "symbol": "POLUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "UNI/USDT:USDT": {
    "symbol": "UNIUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "ATOM/USDT:USDT": {
    "symbol": "ATOMUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "LTC/USDT:USDT": {
    "symbol": "LTCUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "FIL/USDT:USDT": {
    "symbol": "FILUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "APT/USDT:USDT": {
    "symbol": "APTUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "ARB/USDT:USDT": {
    "symbol": "ARBUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "OP/USDT:USDT": {
    "symbol": "OPUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "NEAR/USDT:USDT": {
    "symbol": "NEARUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "SUI/USDT:USDT": {
    "symbol": "SUIUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "TRX/USDT:USDT": {
    "symbol": "TRXUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "WIF/USDT:USDT": {
    "symbol": "WIFUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "FET/USDT:USDT": {
    "symbol": "FETUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "RENDER/USDT:USDT": {
    "symbol": "RENDERUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "INJ/USDT:USDT": {
    "symbol": "INJUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "TIA/USDT:USDT": {
    "symbol": "TIAUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "SEI/USDT:USDT": {
    "symbol": "SEIUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "JUP/USDT:USDT": {
    "symbol": "JUPUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   },
   "PENDLE/USDT:USDT": {
    "symbol": "PENDLEUSDT",
-   "bars": 8761,
+   "bars": 731,
    "cached": false,
-   "first": "2024-12-15"
+   "first": "2024-12-16"
   }
  }
 }
