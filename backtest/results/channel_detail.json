@@ -1,0 +1,204 @@
+{
+ "channel_by_year": {
+  "2025": {
+   "n": 2334,
+   "win": 41.4,
+   "pf": 0.9,
+   "net": -69.37
+  },
+  "2026": {
+   "n": 1940,
+   "win": 40.7,
+   "pf": 0.87,
+   "net": -0.77
+  },
+  "2024": {
+   "n": 102,
+   "win": 39.2,
+   "pf": 0.73,
+   "net": -29.83
+  }
+ },
+ "channel_by_pair": {
+  "JUP/USDT:USDT": {
+   "n": 97,
+   "pnl": 29.97,
+   "w": 41,
+   "win": 42.3
+  },
+  "APT/USDT:USDT": {
+   "n": 132,
+   "pnl": 16.22,
+   "w": 58,
+   "win": 43.9
+  },
+  "SOL/USDT:USDT": {
+   "n": 265,
+   "pnl": 14.56,
+   "w": 111,
+   "win": 41.9
+  },
+  "SEI/USDT:USDT": {
+   "n": 68,
+   "pnl": 9.8,
+   "w": 32,
+   "win": 47.1
+  },
+  "RENDER/USDT:USDT": {
+   "n": 88,
+   "pnl": 8.26,
+   "w": 46,
+   "win": 52.3
+  },
+  "AVAX/USDT:USDT": {
+   "n": 162,
+   "pnl": 7.16,
+   "w": 67,
+   "win": 41.4
+  },
+  "SUI/USDT:USDT": {
+   "n": 89,
+   "pnl": 3.05,
+   "w": 41,
+   "win": 46.1
+  },
+  "OP/USDT:USDT": {
+   "n": 100,
+   "pnl": 2.0,
+   "w": 47,
+   "win": 47.0
+  },
+  "TRX/USDT:USDT": {
+   "n": 182,
+   "pnl": 1.36,
+   "w": 81,
+   "win": 44.5
+  },
+  "NEAR/USDT:USDT": {
+   "n": 115,
+   "pnl": 0.77,
+   "w": 46,
+   "win": 40.0
+  },
+  "BNB/USDT:USDT": {
+   "n": 215,
+   "pnl": -0.32,
+   "w": 89,
+   "win": 41.4
+  },
+  "INJ/USDT:USDT": {
+   "n": 74,
+   "pnl": -0.9,
+   "w": 27,
+   "win": 36.5
+  },
+  "UNI/USDT:USDT": {
+   "n": 174,
+   "pnl": -1.66,
+   "w": 67,
+   "win": 38.5
+  },
+  "ARB/USDT:USDT": {
+   "n": 115,
+   "pnl": -2.72,
+   "w": 48,
+   "win": 41.7
+  },
+  "WIF/USDT:USDT": {
+   "n": 108,
+   "pnl": -4.05,
+   "w": 50,
+   "win": 46.3
+  },
+  "TIA/USDT:USDT": {
+   "n": 84,
+   "pnl": -5.26,
+   "w": 33,
+   "win": 39.3
+  },
+  "POL/USDT:USDT": {
+   "n": 178,
+   "pnl": -6.0,
+   "w": 65,
+   "win": 36.5
+  },
+  "ATOM/USDT:USDT": {
+   "n": 188,
+   "pnl": -6.82,
+   "w": 78,
+   "win": 41.5
+  },
+  "DOT/USDT:USDT": {
+   "n": 182,
+   "pnl": -7.85,
+   "w": 67,
+   "win": 36.8
+  },
+  "LINK/USDT:USDT": {
+   "n": 140,
+   "pnl": -8.74,
+   "w": 60,
+   "win": 42.9
+  },
+  "PENDLE/USDT:USDT": {
+   "n": 140,
+   "pnl": -8.92,
+   "w": 60,
+   "win": 42.9
+  },
+  "FIL/USDT:USDT": {
+   "n": 124,
+   "pnl": -10.15,
+   "w": 51,
+   "win": 41.1
+  },
+  "LTC/USDT:USDT": {
+   "n": 136,
+   "pnl": -10.47,
+   "w": 57,
+   "win": 41.9
+  },
+  "XRP/USDT:USDT": {
+   "n": 214,
+   "pnl": -13.84,
+   "w": 101,
+   "win": 47.2
+  },
+  "ADA/USDT:USDT": {
+   "n": 157,
+   "pnl": -15.89,
+   "w": 63,
+   "win": 40.1
+  },
+  "BTC/USDT:USDT": {
+   "n": 289,
+   "pnl": -16.44,
+   "w": 103,
+   "win": 35.6
+  },
+  "FET/USDT:USDT": {
+   "n": 121,
+   "pnl": -18.78,
+   "w": 49,
+   "win": 40.5
+  },
+  "DOGE/USDT:USDT": {
+   "n": 171,
+   "pnl": -25.83,
+   "w": 63,
+   "win": 36.8
+  },
+  "ETH/USDT:USDT": {
+   "n": 268,
+   "pnl": -28.47,
+   "w": 95,
+   "win": 35.4
+  }
+ },
+ "channel_zero_fee": {
+  "net": -69.43,
+  "trades": 4432,
+  "win": 58.5,
+  "pf": 0.97
+ }
+}

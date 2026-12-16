@@ -1,0 +1,54 @@
+================================================================================================
+1) FULL 2-YEAR CONTINUOUS (no split) — top10 and top5, base params + trend:none
+================================================================================================
+  top10 base         n= 78 win= 50.0% PF=1.72 net=  +57.5% DD= 19.3% expR=+0.333 longPF=1.79 shortPF=1.62
+  top5  base         n= 55 win= 58.2% PF=2.82 net=  +84.7% DD= 11.9% expR=+0.611 longPF=3.53 shortPF=2.05
+  top10 trend:none   n=120 win= 44.2% PF=1.27 net=  +35.0% DD= 18.2% expR=+0.164 longPF=1.10 shortPF=1.54
+  top5  trend:none   n= 98 win= 43.9% PF=1.41 net=  +38.7% DD= 22.0% expR=+0.210 longPF=1.52 shortPF=1.27
+
+================================================================================================
+2) PARAMETER SENSITIVITY on OOS year only (top10) — neighbours must also work
+================================================================================================
+  variant                IS n  IS PF   IS net OOS n  OOS PF  OOS net  OOS DD
+  donchian 15              28   0.86    -4.7%    56    1.82   +49.1%   13.3%
+  donchian 20 (base)       25   1.00    -0.0%    53    2.08   +57.5%   11.4%
+  donchian 25              25   0.77    -7.1%    51    1.80   +41.0%   11.4%
+  donchian 30              23   0.88    -3.1%    49    1.97   +48.8%    9.8%
+  vol 1.0x                 27   1.20    +5.7%    56    1.82   +47.9%   12.0%
+  vol 1.2x (base)          25   1.00    -0.0%    53    2.08   +57.5%   11.4%
+  vol 1.5x                 23   1.04    +0.9%    45    2.34   +60.4%    9.3%
+  trend sma200 (base)      25   1.00    -0.0%    53    2.08   +57.5%   11.4%
+  trend none               49   1.32   +16.2%    71    1.23   +16.2%   17.5%
+  tp 2.0R                  26   1.51   +11.9%    57    1.50   +30.8%   13.0%
+  tp 2.5R (base)           25   1.00    -0.0%    53    2.08   +57.5%   11.4%
+  tp 4.0R                  24   1.12    +3.2%    43    3.26   +78.7%   10.2%
+  sl 1.2 ATR               27   1.34   +11.1%    58    1.70   +51.7%   13.4%
+  sl 1.5 ATR (base)        25   1.00    -0.0%    53    2.08   +57.5%   11.4%
+  sl 2.5 ATR               22   1.06    +1.0%    42    2.22   +29.8%    8.5%
+  hold 5 bars              32   0.77    -6.2%    60    1.70   +39.7%    9.1%
+  hold 10 (base)           25   1.00    -0.0%    53    2.08   +57.5%   11.4%
+  hold 20 bars             22   1.50   +13.8%    47    2.03   +60.5%   15.0%
+  no channel exit          25   1.00    -0.0%    53    2.08   +57.5%   11.4%
+
+================================================================================================
+3) CONCENTRATION — best config, OOS year: how much rides on the top few trades?
+================================================================================================
+  53 trades, total pnl +57.50
+    top 1 trades =  12.4% of total profit
+    top 3 trades =  36.2% of total profit
+    top 5 trades =  58.8% of total profit
+  best 5: [('ETH', 'short', 7.14), ('UNI', 'long', 6.85), ('NEAR', 'long', 6.85), ('UNI', 'long', 6.65), ('UNI', 'long', 6.32)]
+  worst 5: [('SOL', 'long', -2.73), ('UNI', 'long', -2.78), ('APT', 'long', -2.92), ('AVAX', 'long', -2.94), ('ADA', 'long', -2.99)]
+  exit reasons: {'max_hold': 20, 'stop': 19, 'take_profit': 14}
+  longs: n=25 pnl=+34.72 | shorts: n=28 pnl=+22.79
+
+================================================================================================
+4) CONCENTRATION on the HIGH-PF variant (top5 base) — is PF 3.45 one lucky trade?
+================================================================================================
+  55 trades, total +84.68
+    top 1 =  10.2% of profit
+    top 3 =  28.5% of profit
+    top 5 =  45.9% of profit
+  best: [('ETH', 'short', 8.6), ('NEAR', 'long', 7.9), ('UNI', 'long', 7.6), ('NEAR', 'long', 7.6)]
+
+wrote /opt/data/Indian_Crypto_Bot/backtest/results/donchian_curves.json
