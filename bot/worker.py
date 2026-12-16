@@ -1230,6 +1230,12 @@ class BotWorker:
                         logger.warning(f"ENTRY blocked by risk manager on {pair}: {reason}")
                         if self.rpc_manager:
                             self.rpc_manager.send_message(f"⚠️ *Entry Blocked* `{pair}`\n{reason}")
+                        # Mark the candle as handled. The breaker cannot clear
+                        # mid-candle (it resets at UTC midnight or via /reset), so
+                        # retrying on every tick achieved nothing except resending
+                        # the same Telegram alert every ~20s until the throttle
+                        # caught up. One evaluation per candle per pair.
+                        self._last_entry_candle_ms[pair] = candle_ms
                         continue
 
                     # Regime + liquidity gates (wired RiskManager checks).
@@ -1323,6 +1329,10 @@ class BotWorker:
                         continue
                     if self._entry_blocked_by_protection(pair):
                         logger.critical("ENTRY on %s blocked: protective stop previously failed", pair)
+                        # Same reasoning as the risk block: this is not a transient
+                        # condition to retry every tick, and a CRITICAL log line
+                        # repeating every 5s buries the signal it is reporting.
+                        self._last_entry_candle_ms[pair] = candle_ms
                         continue
                     entry = self._resolve_entry_mode(pair, price)
                     entry_mode = entry["mode"]
