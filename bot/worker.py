@@ -239,6 +239,10 @@ class BotWorker:
         # per pair, per candle, for as long as it stayed latched. None = not
         # currently blocked.
         self._breaker_alert_reason: str | None = None
+        # Candle a stuck exit was last alerted for. The exit-skip branch re-runs
+        # every exit_retry_secs while the exit cannot be placed; without this it
+        # re-notified on every attempt.
+        self._exit_skip_notified_ms: dict[str, int] = {}
         # Pairs whose take-profit exit has already been submitted for the
         # current position, so a slow fill is not submitted again every tick.
         self._tp_exit_submitted: set[str] = set()
@@ -1629,6 +1633,58 @@ class BotWorker:
 
                 if exit_signal and self._last_exit_candle_ms.get(pair) != candle_ms:
                     price = float(last_closed["close"])
+
+                    # ── Open position FIRST ────────────────────────────────
+                    # The position check used to sit at the BOTTOM of this
+                    # block, behind the price-deviation branch. So any pair whose
+                    # exit signal was more than exit_max_deviation_pct from the
+                    # live price emitted "Exit skipped" AND "still pending" to
+                    # Telegram every exit_retry_secs, forever, for a position the
+                    # bot did not even hold. WIF/USDT produced ~700 such messages
+                    # in one evening with the account flat, and the "No open
+                    # position to exit" branch that would have silenced it was
+                    # unreachable behind the earlier continue.
+                    try:
+                        positions = self.exchange.fetch_positions(pair)
+                    except Exception as e:
+                        logger.warning(
+                            f"fetch_positions failed for {pair} (exit gate); "
+                            f"holding this tick: {e}"
+                        )
+                        continue
+                    pos_qty = 0.0
+                    direction = None
+                    for p in positions:
+                        amt = float(p.get("positionAmt", 0) or 0)
+                        if amt != 0:
+                            pos_qty += abs(amt)
+                            direction = LONG if amt > 0 else SHORT
+
+                    if pos_qty <= 0 or direction is None:
+                        # Nothing to close: consume the signal silently. The
+                        # mark is what stops this re-evaluating every tick.
+                        logger.debug(
+                            f"EXIT signal on {pair} ignored: no open position."
+                        )
+                        self._last_exit_candle_ms[pair] = candle_ms
+                        continue
+
+                    # The exit signal must match the position it is closing.
+                    # A break BELOW the channel is an exit for a long, but it
+                    # is the short's ENTRY — acting on it while short would
+                    # close the trade at the worst possible moment.
+                    if not force_exit:
+                        wants_exit = (
+                            exit_long_signal if direction == LONG else exit_short_signal
+                        )
+                        if not wants_exit:
+                            logger.debug(
+                                f"EXIT on {pair} ignored: candle breaks against "
+                                f"the open {direction} position."
+                            )
+                            self._last_exit_candle_ms[pair] = candle_ms
+                            continue
+
                     logger.info(f"EXIT signal on {pair}: {last_closed.get('exit_tag', 'unknown')} | candle={candle_ms}")
 
                     # A closed-candle exit remains pending until it can be
@@ -1651,19 +1707,25 @@ class BotWorker:
                             f"(max {self.exit_max_deviation_pct}%, or ticker "
                             f"unavailable); price moved."
                         )
-                        if self.rpc_manager:
+                        # One alert per candle, not per retry. This branch runs
+                        # every exit_retry_secs while the exit stays unplaceable,
+                        # and it used to send TWO messages per attempt ("Exit
+                        # skipped" plus "still pending"), so a single stuck exit
+                        # produced a message roughly every 2.5s indefinitely.
+                        if (
+                            self.rpc_manager
+                            and self._exit_skip_notified_ms.get(pair) != candle_ms
+                        ):
+                            self._exit_skip_notified_ms[pair] = candle_ms
                             self.rpc_manager.send_message(
-                                f"\u26a0\ufe0f *Exit skipped* `{pair}`\n"
-                                f"Live `{live_price_display}` is `{dev_pct:.3f}%` from "
-                                f"signal `{price:.6f}` "
-                                f"(> {self.exit_max_deviation_pct}% max deviation, or "
-                                f"ticker unavailable); no fill."
+                                f"⚠️ *Exit pending* `{pair}`\n"
+                                f"Signal exit at `{price:.6f}` but live is "
+                                f"`{live_price_display}` (`{dev_pct:.3f}%`, max "
+                                f"`{self.exit_max_deviation_pct}%`).\n"
+                                f"Retrying while the position is open; no further "
+                                f"alerts for this candle."
                             )
                         self._exit_retry_after[pair] = time.time() + self.exit_retry_secs
-                        if self.rpc_manager:
-                            self.rpc_manager.send_message(
-                                f"⚠️ Exit `{pair}` still pending; will recheck in {self.exit_retry_secs}s."
-                            )
                         continue
 
                     # A still-resting, unfilled exit limit on this same
@@ -1710,32 +1772,9 @@ class BotWorker:
                     # Mark the candle acted on BEFORE placing the order.
                     self._last_exit_candle_ms[pair] = candle_ms
 
+                    # pos_qty / direction were resolved by the gate at the top of
+                    # this block, so the position is not fetched twice per exit.
                     try:
-                        positions = self.exchange.fetch_positions(pair)
-                        pos_qty = 0.0
-                        direction = None
-                        for p in positions:
-                            amt = float(p.get("positionAmt", 0) or 0)
-                            if amt != 0:
-                                pos_qty += abs(amt)
-                                direction = (
-                                    LONG if amt > 0 else SHORT
-                                )
-                        # The exit signal must match the position it is closing.
-                        # A break BELOW the channel is an exit for a long, but it
-                        # is the short's ENTRY — acting on it while short would
-                        # close the trade at the worst possible moment.
-                        if direction is not None and not force_exit:
-                            wants_exit = (
-                                exit_long_signal if direction == LONG else exit_short_signal
-                            )
-                            if not wants_exit:
-                                logger.debug(
-                                    f"EXIT on {pair} ignored: candle breaks against "
-                                    f"the open {direction} position."
-                                )
-                                self._last_exit_candle_ms.pop(pair, None)
-                                continue
                         if pos_qty > 0 and direction is not None:
                             # LIMIT at the exit signal price, GTX, reduce_only
                             client_order_id = _client_order_id("x", pair)
@@ -1768,11 +1807,8 @@ class BotWorker:
                                     "Fill is not confirmed; check `/trades`."
                                 )
                         else:
-                            logger.info(f"No open position to exit on {pair}")
-                            # Mark this candle acted-on so the exit-signal
-                            # branch stops re-evaluating every tick until the
-                            # next candle close (kills the per-tick "No open
-                            # position to exit" log spam).
+                            # Unreachable: the gate at the top of the block only
+                            # lets a real, direction-matching position through.
                             self._last_exit_candle_ms[pair] = candle_ms
                     except Exception as e:
                         # A resting LIMIT that failed to place is not yet on
